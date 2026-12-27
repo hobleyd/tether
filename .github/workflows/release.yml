@@ -156,5 +156,9 @@ jobs:
             exit 0
           fi
           (cd dist && sha256sum -- *.tar.gz | tee SHA256SUMS.txt)
-          gh release create "$version" --target "$GITHUB_SHA" --title "tether-$version" \
+          # Tag with git first. Given a --target that changes a workflow file,
+          # GitHub refuses the release, and this token cannot be allowed to.
+          # Fails if the tag is already on another commit.
+          git push origin "$GITHUB_SHA:refs/tags/$version"
+          gh release create "$version" --verify-tag --title "tether-$version" \
             --generate-notes dist/*.tar.gz dist/SHA256SUMS.txt
