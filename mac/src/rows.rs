@@ -26,6 +26,8 @@ pub enum Kind {
         text: String,
         retry: bool,
     },
+    /// After the sessions: a button for a new one.
+    Add,
 }
 
 impl Row {
@@ -59,6 +61,9 @@ pub fn rows(server: &str, v: &View) -> Vec<Row> {
             stale,
         })
     }));
+    if v.status == Status::Online {
+        rows.push(row(Kind::Add));
+    }
     rows
 }
 
@@ -139,12 +144,13 @@ mod tests {
         let mut r = rows("a", &view(Status::Online, vec![session(1, "", false), session(2, "", false)]));
         r.extend(rows("b", &view(Status::Online, vec![])));
         r.extend(rows("c", &view(Status::Online, vec![session(1, "", false)])));
-        // Header, 1, 2, header, note, header, 1.
-        assert_eq!(neighbour(&r, Some(("a", 2)), 1), Some(6));
+        // Header, 1, 2, add, header, note, add, header, 1, add.
+        assert_eq!(r[3].kind, Kind::Add);
+        assert_eq!(neighbour(&r, Some(("a", 2)), 1), Some(8));
         assert_eq!(neighbour(&r, Some(("c", 1)), 1), Some(1));
-        assert_eq!(neighbour(&r, Some(("a", 1)), -1), Some(6));
+        assert_eq!(neighbour(&r, Some(("a", 1)), -1), Some(8));
         assert_eq!(neighbour(&r, None, 1), Some(1));
-        assert_eq!(neighbour(&r, None, -1), Some(6));
+        assert_eq!(neighbour(&r, None, -1), Some(8));
         assert_eq!(neighbour(&rows("a", &view(Status::Connecting, vec![])), None, 1), None);
     }
 }

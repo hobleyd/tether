@@ -10,7 +10,8 @@ use objc2::runtime::{AnyObject, NSObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::{
-    NSActivityOptions, NSArray, NSIndexSet, NSNotification, NSObjectProtocol, NSProcessInfo, NSUserDefaults,
+    NSActivityOptions, NSArray, NSIndexSet, NSNotification, NSNotificationCenter, NSObjectProtocol,
+    NSProcessInfo, NSUserDefaults,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::CStr;
@@ -140,7 +141,7 @@ define_class!(
             row: isize,
         ) -> Option<Retained<NSView>> {
             let row = self.row(row);
-            row.map(|r| sidebar::view(self.mtm(), &r, table.bounds().size.width))
+            row.map(|r| sidebar::view(self.mtm(), &r, table.bounds().size.width, self))
         }
 
         #[unsafe(method(tableView:heightOfRow:))]
@@ -240,6 +241,14 @@ define_class!(
     }
 
     impl Controller {
+        /// Keeps the sidebar's one column as wide as what can be seen of it.
+        #[unsafe(method(sidebarResized:))]
+        fn sidebar_resized(&self, _: &NSNotification) {
+            if let Some(p) = self.ivars().parts.get() {
+                p.table.sizeLastColumnToFit();
+            }
+        }
+
         #[unsafe(method(didWake:))]
         fn did_wake(&self, _: &NSNotification) {
             // Connections are usually dead by now.
@@ -253,6 +262,7 @@ define_class!(
             let Some(row) = self.row(p.table.clickedRow()) else { return };
             match (&row.kind, row.session()) {
                 (rows::Kind::Note { retry: true, .. }, _) => self.reach(&row.server),
+                (rows::Kind::Add, _) => self.ask_for_session(&row.server),
                 (_, Some(id)) => {
                     let failed = p.term.with_client(|c| matches!(c.view().status, Status::Failed(_)));
                     if failed == Some(true) {
@@ -271,6 +281,14 @@ define_class!(
         #[unsafe(method(newSessionOnClicked:))]
         fn new_session_on_clicked(&self, _: Option<&AnyObject>) {
             if let Some(r) = self.clicked() {
+                self.ask_for_session(&r.server);
+            }
+        }
+
+        /// The + under a server's sessions.
+        #[unsafe(method(newSessionButton:))]
+        fn new_session_button(&self, sender: Option<&AnyObject>) {
+            if let Some(r) = self.row_of(sender) {
                 self.ask_for_session(&r.server);
             }
         }
@@ -297,6 +315,14 @@ define_class!(
         #[unsafe(method(endClicked:))]
         fn end_clicked(&self, _: Option<&AnyObject>) {
             if let Some((server, id)) = self.clicked().and_then(|r| Some((r.server.clone(), r.session()?))) {
+                self.end(&server, id);
+            }
+        }
+
+        /// The ⓧ beside a session's name.
+        #[unsafe(method(endButton:))]
+        fn end_button(&self, sender: Option<&AnyObject>) {
+            if let Some((server, id)) = self.row_of(sender).and_then(|r| Some((r.server.clone(), r.session()?))) {
                 self.end(&server, id);
             }
         }
@@ -593,9 +619,9 @@ impl Controller {
         let table = NSTableView::initWithFrame(NSTableView::alloc(mtm), start);
         let column = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns("row"));
         column.setResizingMask(NSTableColumnResizingOptions::AutoresizingMask);
-        column.setWidth(start.size.width);
         table.addTableColumn(&column);
-        // The one column is as wide as the sidebar, so a row's text can use it all.
+        // The one column is as wide as the sidebar, so a row's text can use it
+        // all: see sidebarResized:.
         table
             .setColumnAutoresizingStyle(NSTableViewColumnAutoresizingStyle::FirstColumnOnlyAutoresizingStyle);
         table.setHeaderView(None);
@@ -616,6 +642,18 @@ impl Controller {
         scroll.setDocumentView(Some(&table));
         scroll.setHasVerticalScroller(true);
         scroll.setDrawsBackground(false);
+        let clip = scroll.contentView();
+        clip.setPostsFrameChangedNotifications(true);
+        // SAFETY: the action takes the notification, and the controller lives
+        // as long as the app.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                self,
+                sel!(sidebarResized:),
+                Some(NSViewFrameDidChangeNotification),
+                Some(&clip),
+            );
+        }
         (table, scroll.into_super())
     }
 
@@ -631,6 +669,11 @@ impl Controller {
 
     fn row(&self, i: isize) -> Option<Row> {
         self.ivars().shown.borrow().get(usize::try_from(i).ok()?).cloned()
+    }
+    /// The row a button in the sidebar is in.
+    fn row_of(&self, sender: Option<&AnyObject>) -> Option<Row> {
+        let view = sender?.downcast_ref::<NSView>()?;
+        self.row(self.parts().table.rowForView(view))
     }
     fn clicked(&self) -> Option<Row> {
         self.ivars().clicked.borrow().clone()

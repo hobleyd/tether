@@ -3,10 +3,13 @@
 use super::dialogs::{color, ns, rect};
 use crate::rows::{Kind, Row};
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::*;
 
 const AMBER: (u8, u8, u8) = (0xf0, 0xb4, 0x40);
+/// The side of a button's square.
+const BUTTON: f64 = 18.0;
 
 pub fn height(row: &Row) -> f64 {
     match &row.kind {
@@ -14,10 +17,33 @@ pub fn height(row: &Row) -> f64 {
         Kind::Session { .. } => 42.0,
         Kind::Note { retry: true, .. } => 64.0,
         Kind::Note { .. } => 24.0,
+        Kind::Add => 26.0,
     }
 }
 
-pub fn view(mtm: MainThreadMarker, row: &Row, width: f64) -> Retained<NSView> {
+/// A borderless button showing an SF Symbol. Its action finds its row with
+/// `rowForView:`.
+fn button(
+    mtm: MainThreadMarker,
+    symbol: &str,
+    label: &str,
+    action: Sel,
+    target: &AnyObject,
+) -> Retained<NSButton> {
+    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), Some(&ns(label)));
+    // SAFETY: the actions given take their sender, and the target is the
+    // controller, which lives as long as the app.
+    let b = unsafe {
+        NSButton::buttonWithImage_target_action(&image.unwrap_or_default(), Some(target), Some(action), mtm)
+    };
+    b.setBordered(false);
+    b.setToolTip(Some(&ns(label)));
+    b.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    b
+}
+
+/// `target` gets the actions of the row's buttons.
+pub fn view(mtm: MainThreadMarker, row: &Row, width: f64, target: &AnyObject) -> Retained<NSView> {
     let height = height(row);
     let cell = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, width, height));
     // `y` is from the bottom.
@@ -36,7 +62,8 @@ pub fn view(mtm: MainThreadMarker, row: &Row, width: f64) -> Retained<NSView> {
     let amber = color(AMBER);
     match &row.kind {
         Kind::Server => {
-            label(&row.server, 4.0, 18.0, &NSFont::boldSystemFontOfSize(12.0), &grey);
+            let l = label(&row.server, 4.0, 18.0, &NSFont::boldSystemFontOfSize(12.0), &grey);
+            l.setAlignment(NSTextAlignment::Center);
         }
         Kind::Session { name, detail, attention, stale, .. } => {
             let (name, colour) = match (attention, stale) {
@@ -44,8 +71,13 @@ pub fn view(mtm: MainThreadMarker, row: &Row, width: f64) -> Retained<NSView> {
                 (false, true) => (name.clone(), grey.clone()),
                 (false, false) => (name.clone(), NSColor::labelColor()),
             };
-            label(&name, 20.0, 18.0, &NSFont::systemFontOfSize(13.0), &colour);
+            let l = label(&name, 20.0, 18.0, &NSFont::systemFontOfSize(13.0), &colour);
+            l.setFrame(rect(2.0, 20.0, width - 8.0 - BUTTON, 18.0));
             label(detail, 4.0, 15.0, &small, &grey);
+            let end = button(mtm, "xmark.circle", "End session", sel!(endButton:), target);
+            end.setFrame(rect(width - 4.0 - BUTTON, 20.0, BUTTON, BUTTON));
+            end.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            cell.addSubview(&end);
         }
         Kind::Note { text, retry } => {
             let l = label(text, 3.0, height - 6.0, &small, if *retry { &amber } else { &grey });
@@ -54,6 +86,15 @@ pub fn view(mtm: MainThreadMarker, row: &Row, width: f64) -> Retained<NSView> {
                 l.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
             }
             l.setToolTip(Some(&ns(text)));
+        }
+        Kind::Add => {
+            let label = format!("New session on {}", row.server);
+            let add = button(mtm, "plus.circle", &label, sel!(newSessionButton:), target);
+            add.setFrame(rect((width - BUTTON) / 2.0, (height - BUTTON) / 2.0, BUTTON, BUTTON));
+            add.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxXMargin,
+            );
+            cell.addSubview(&add);
         }
     }
     cell
