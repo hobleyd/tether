@@ -95,7 +95,7 @@ pub fn bar(claude: bool) -> Vec<BarKey> {
     const BANG: BarKey = k("!", "Exclamation mark", Text("!"));
     if claude {
         vec![
-            ESC, MODE, UP, DOWN, LINE, STOP, SLASH, CTRL, TAB, LEFT, RIGHT, PASTE, AT, BANG, DETAIL, SEARCH,
+            ESC, UP, DOWN, LEFT, RIGHT, SLASH, MODE, LINE, STOP, CTRL, TAB, PASTE, AT, BANG, DETAIL, SEARCH,
             ALT, PIPE, TILDE, DASH, TICK, PGUP, PGDN, HOME, END, DEL, EOF, SUSPEND, CLEAR,
         ]
     } else {
