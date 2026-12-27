@@ -114,7 +114,8 @@ double-space full stops. Above it is a row of the keys iOS lacks:
   Claude Code sessions with it down.
 
 In the terminal, tap to type, drag to scroll, pinch to change the text size, and
-hold then drag to copy.
+hold then drag to copy. Double-tap a word in Claude Code's prompt and type to
+replace it.
 
 iOS suspends apps in the background, so the connection drops there and resumes
 at the same byte when you return. The app cannot notify you while it is suspended.

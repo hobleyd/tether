@@ -219,6 +219,22 @@ pub fn word(screen: &Screen, at: At) -> (At, At) {
     ((at.0, from), (at.0, to))
 }
 
+/// Whether the program put its cursor on the word at a cell and highlighted it,
+/// as Claude Code does for a double click in its prompt. Elsewhere in its
+/// window it highlights the word but leaves the cursor alone.
+pub fn selected_by_program(screen: &Screen, at: At) -> bool {
+    let g = screen.grid();
+    let cursor = g.cursor.point;
+    let (from, to) = word(screen, at);
+    if cursor.line.0 != from.0 || !(from.1..=to.1).contains(&cursor.column.0) {
+        return false;
+    }
+    // The rest of the row tells a highlight from a prompt with a background.
+    let row = &g[cursor.line];
+    let bg = row[cursor.column].bg;
+    bg != Color::Named(NamedColor::Background) && bg != row[Column(g.columns() - 1)].bg
+}
+
 const MOUSE: TermMode =
     TermMode::MOUSE_REPORT_CLICK.union(TermMode::MOUSE_MOTION).union(TermMode::MOUSE_DRAG);
 
@@ -364,6 +380,24 @@ mod tests {
         assert_eq!(word(&s, (0, 3)), ((0, 3), (0, 3)));
         assert_eq!(word(&s, (40, 90)), ((2, 9), (2, 9)));
         assert_eq!(frame(&s, Some(((0, 1), (0, 0)))).runs[0].bg, Some(SELECTED));
+    }
+
+    #[test]
+    fn a_word_the_program_selected() {
+        let marked = "a \x1b[48;5;24mbcd\x1b[0m e";
+        let on = |s: &str, at| selected_by_program(&screen(s), at);
+        // The cursor is on the word, and either end of it was tapped.
+        assert!(on(&format!("{marked}\x1b[1;4H"), (0, 2)));
+        assert!(on(&format!("{marked}\x1b[1;4H"), (0, 4)));
+        // The cursor stayed elsewhere: the word is not in the prompt.
+        assert!(!on(marked, (0, 3)));
+        assert!(!on(&format!("{marked}\x1b[2;4H"), (0, 3)));
+        // Another word was tapped.
+        assert!(!on(&format!("{marked}\x1b[1;4H"), (0, 0)));
+        // Nothing is highlighted, or the whole row is, or it is a drawn cursor.
+        assert!(!on("a bcd e\x1b[1;4H", (0, 3)));
+        assert!(!on("\x1b[44ma bcd e   \x1b[1;4H", (0, 3)));
+        assert!(!on("a b\x1b[7mc\x1b[0md e\x1b[1;4H", (0, 3)));
     }
 
     #[test]

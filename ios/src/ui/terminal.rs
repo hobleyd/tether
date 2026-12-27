@@ -199,7 +199,7 @@ impl TerminalController {
         self.navigationItem().setRightBarButtonItem(Some(&item));
 
         let size = app().store.borrow().font_size.unwrap_or(DEFAULT_FONT_SIZE);
-        let term = TermView::new(mtm, size);
+        let term = TermView::new(mtm, size, self.ivars().claude);
         let banner = UILabel::new(mtm);
         // SAFETY: a valid font, which the label keeps.
         unsafe { banner.setFont(Some(&UIFont::systemFontOfSize(13.0))) };

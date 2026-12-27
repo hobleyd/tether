@@ -15,7 +15,7 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::*;
 use std::cell::{Cell, RefCell};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tether_core::alacritty_terminal::grid::Scroll;
 use tether_core::alacritty_terminal::term::TermMode;
 use tether_core::screen::Size;
@@ -23,6 +23,8 @@ use tether_core::screen::Size;
 pub const FONT_SIZES: std::ops::RangeInclusive<f64> = 7.0..=24.0;
 const CURSOR: Rgb = (0x4d, 0x74, 0xb0);
 const PAD: f64 = 3.0;
+/// The longest between the taps of a double tap.
+const DOUBLE_TAP: Duration = Duration::from_millis(500);
 /// The most rows a second to glide in a program that scrolls itself.
 const PROGRAM_ROWS: f64 = 120.0;
 
@@ -90,6 +92,17 @@ pub struct Ivars {
     glide: Cell<f64>,
     pinch_from: Cell<f64>,
     toast: RefCell<Option<Toast>>,
+    /// Whether the session was running Claude Code when it was opened.
+    claude: bool,
+    last_tap: Cell<Option<Tap>>,
+}
+
+/// A tap that was sent to the program and is still the last thing done.
+#[derive(Clone, Copy)]
+struct Tap {
+    when: Instant,
+    at: At,
+    double: bool,
 }
 
 define_class!(
@@ -149,8 +162,20 @@ define_class!(
                 self.becomeFirstResponder();
             } else {
                 let at = self.cell(g.locationInView(Some(self)));
-                let click = self.with_client(|c| render::click(&c.view().screen, at));
-                self.send(click.unwrap_or_default());
+                let before = self.ivars().last_tap.get();
+                let clicked = self.with_client(|c| {
+                    let v = c.view();
+                    let line = at.0 as i32 - v.screen.grid().display_offset() as i32;
+                    let word = render::word(&v.screen, (line, at.1));
+                    let double = before.is_some_and(|t| {
+                        !t.double && t.when.elapsed() < DOUBLE_TAP && (word.0..=word.1).contains(&t.at)
+                    });
+                    let tap = Tap { when: Instant::now(), at: (line, at.1), double };
+                    (render::click(&v.screen, at), tap)
+                });
+                let Some((click, tap)) = clicked.filter(|(click, _)| !click.is_empty()) else { return };
+                self.send(click);
+                self.ivars().last_tap.set(Some(tap));
             }
         }
 
@@ -196,6 +221,7 @@ define_class!(
             match g.state() {
                 UIGestureRecognizerState::Began => {
                     self.stop_fling();
+                    iv.last_tap.set(None);
                     UIImpactFeedbackGenerator::new(self.mtm()).impactOccurred();
                     iv.anchor.set(Some(word));
                     iv.selection.set(Some(word));
@@ -229,8 +255,7 @@ define_class!(
 
         #[unsafe(method(insertText:))]
         fn insert_text(&self, text: &NSString) {
-            let m = self.take_latches();
-            self.send(keys::text(&text.to_string(), m));
+            self.type_text(&text.to_string());
         }
 
         #[unsafe(method(deleteBackward))]
@@ -290,7 +315,7 @@ pub fn copy(text: &str) {
 }
 
 impl TermView {
-    pub fn new(mtm: MainThreadMarker, font_size: f64) -> Retained<TermView> {
+    pub fn new(mtm: MainThreadMarker, font_size: f64, claude: bool) -> Retained<TermView> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             client: RefCell::default(),
             font: RefCell::new(Font::new(font_size)),
@@ -308,6 +333,8 @@ impl TermView {
             glide: Cell::default(),
             pinch_from: Cell::default(),
             toast: RefCell::default(),
+            claude,
+            last_tap: Cell::default(),
         });
         // SAFETY: the superclass's designated initialiser.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: CGRect::ZERO] };
@@ -493,11 +520,38 @@ impl TermView {
         }
         self.stop_fling();
         self.ivars().selection.set(None);
+        self.ivars().last_tap.set(None);
         self.with_client(|c| {
             c.view().screen.scroll(Scroll::Bottom);
             c.input(data);
         });
         self.setNeedsDisplay();
+    }
+
+    /// Text from the keyboard or the row above it.
+    fn type_text(&self, text: &str) {
+        let m = self.take_latches();
+        let mut data = keys::text(text, m);
+        // Return submits the prompt, so it must not change it.
+        let types = m == Mods::NONE && !text.is_empty() && !text.contains(char::is_control);
+        if types && self.replaces_word() {
+            data.splice(0..0, keys::key(Key::Backspace, Mods::NONE, self.mode()));
+        }
+        self.send(data);
+    }
+
+    /// Whether typing should first delete the word that was just double-tapped.
+    /// Claude Code selects a word in its prompt, and backspace deletes it, but
+    /// typing drops the selection and inserts in the middle of the word.
+    fn replaces_word(&self) -> bool {
+        let iv = self.ivars();
+        let Some(tap) = iv.last_tap.get().filter(|t| t.double) else { return false };
+        self.with_client(|c| {
+            let v = c.view();
+            (iv.claude || keys::is_claude("", v.screen.title()))
+                && render::selected_by_program(&v.screen, tap.at)
+        })
+        .unwrap_or(false)
     }
 
     fn mode(&self) -> TermMode {
@@ -518,10 +572,7 @@ impl TermView {
         let iv = self.ivars();
         match a {
             Action::Press(k, m) => self.press(k, m),
-            Action::Text(t) => {
-                let m = self.take_latches();
-                self.send(keys::text(t, m));
-            }
+            Action::Text(t) => self.type_text(t),
             Action::Ctrl(c) => {
                 let m = self.take_latches().or(Mods { ctrl: true, ..Mods::NONE });
                 self.send(keys::text(&c.to_string(), m));
@@ -630,6 +681,7 @@ impl TermView {
         });
         // Not `send`, which would jump back to the end.
         if let Some(data) = out {
+            iv.last_tap.set(None);
             self.with_client(|c| c.input(data));
         }
         self.setNeedsDisplay();
