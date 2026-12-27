@@ -1,14 +1,10 @@
 mod attach;
-mod config;
 mod daemon;
-mod manager;
-mod paths;
 mod picker;
 mod process;
 mod session;
 mod store;
 mod term;
-mod transport;
 
 use anyhow::{Context, Result, bail};
 use attach::Outcome;
@@ -18,8 +14,10 @@ use manager::Manager;
 use picker::{Action, Picker};
 use proto::*;
 use screen::{TermInfo, clean};
+use std::sync::Arc;
+use tether::{config, manager, paths, transport};
 use tether_core::{proto, screen};
-use transport::{Conn, Target};
+use transport::Target;
 
 /// Persistent terminal sessions on this and other machines, over SSH.
 ///
@@ -260,7 +258,9 @@ async fn browse() -> Result<()> {
     term::install_panic_hook();
     let info = term::probe();
     let mut picker = Picker::new();
-    let start = |c: &Config, name: &str| Ok::<_, anyhow::Error>(Manager::start(Target::find(c, name)?));
+    let start = |c: &Config, name: &str| {
+        Ok::<_, anyhow::Error>(Manager::start(Target::find(c, name)?, Arc::new(|| {})))
+    };
     let mut managers = vec![start(&config, LOCAL)?];
     for s in &config.servers {
         managers.push(start(&config, &s.name)?);
@@ -296,7 +296,7 @@ async fn browse() -> Result<()> {
                 }
                 let target = Target::find(&config, &name)?;
                 verify_in_terminal(&raw, &target).await?;
-                managers.push(Manager::start(target));
+                managers.push(Manager::start(target, Arc::new(|| {})));
                 picker.select_server(&name);
             }
             Action::RemoveServer(name) => match config.remove(&name) {

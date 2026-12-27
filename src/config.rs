@@ -50,6 +50,13 @@ fn ssh() -> String {
 }
 
 impl Server {
+    /// From what the user typed. Without a name it gets the host's.
+    pub fn typed(name: &str, ssh: &str, port: Option<u16>) -> Server {
+        let host = ssh.rsplit('@').next().unwrap_or(ssh);
+        let name = if name.is_empty() { host } else { name };
+        Server { name: name.into(), ssh: ssh.into(), port, remote_path: None, ssh_args: vec![] }
+    }
+
     pub fn check(&self) -> Result<()> {
         let plain = |s: &str| !s.is_empty() && !s.chars().any(|c| c.is_control() || c.is_whitespace());
         if !plain(&self.name) || self.name.contains(':') {

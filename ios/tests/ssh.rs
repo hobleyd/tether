@@ -11,9 +11,9 @@ use tether_core::proto::*;
 use tether_core::screen::Size;
 use tether_ios::client::{Client, Status};
 use tether_ios::hosts::{self, Host};
-use tether_ios::render::{frame, term_info};
+use tether_ios::render::frame;
 use tether_ios::servers::Server;
-use tether_ios::ssh;
+use tether_ios::{ssh, term_info};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 

@@ -492,7 +492,7 @@ fn set_env(cmd: &mut CommandBuilder, acc: &paths::Account, name: &str, id: u64, 
     cmd.env("SHELL", &acc.shell);
     cmd.env("COLORTERM", "truecolor");
     for (k, v) in client {
-        if CLIENT_ENV.contains(&k.as_str()) && v.len() < 200 && !v.contains('\0') {
+        if tether::CLIENT_ENV.contains(&k.as_str()) && v.len() < 200 && !v.contains('\0') {
             cmd.env(k, v);
         }
     }
@@ -500,10 +500,6 @@ fn set_env(cmd: &mut CommandBuilder, acc: &paths::Account, name: &str, id: u64, 
     cmd.env("TETHER_SESSION", format!("{id:016x}"));
     cmd.env("TETHER_SESSION_NAME", name);
 }
-
-/// Variables describing the user's terminal and language, taken from the client.
-pub const CLIENT_ENV: &[&str] =
-    &["COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "LANG", "LC_ALL", "LC_CTYPE"];
 
 #[cfg(test)]
 mod tests {

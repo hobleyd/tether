@@ -7,7 +7,7 @@ repository = "https://github.com/hobleyd/tether"
 license = "GPL-3.0-only"
 
 [workspace]
-members = ["core", "ios"]
+members = ["core", "ios", "mac"]
 
 [dependencies]
 anyhow = "1.0.105"

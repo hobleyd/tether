@@ -5,7 +5,8 @@ name: tether-release
 # version: bump `version` in Cargo.toml to release. A published version is
 # never replaced, so an installed one always matches its number.
 #
-# Client and server are the same binary, so there is one archive per system.
+# Client and server are the same binary, so there is one archive per system, and
+# one more for the Mac app.
 
 on:
   push:
@@ -79,6 +80,45 @@ jobs:
           cp README.md LICENSE "dist/$dir/"
           "dist/$dir/tether" --version
           COPYFILE_DISABLE=1 tar -czf "dist/$dir.tar.gz" -C dist "$dir"
+
+      - name: Build and package the Mac app
+        if: runner.os == 'macOS'
+        env:
+          TARGETS: ${{ matrix.targets }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mac/build-app.sh dist
+          COPYFILE_DISABLE=1 tar -czf "dist/tether-app-$version-$PLATFORM.tar.gz" -C dist Tether.app
+
+      # It has to start, and attach to the
+      # session it is told was the last one.
+      - name: Start the Mac app
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          tether=dist/Tether.app/Contents/Helpers/tether
+          "$tether" new local --name demo --run 'ls -la /' --detached
+          defaults write au.com.sharpblue.tether.mac LastSession local:demo
+          open dist/Tether.app
+          for _ in $(seq 20); do
+            sleep 1
+            "$tether" ls local | tee sessions.txt
+            grep -q 'demo.*attached' sessions.txt && break
+          done
+          sleep 3
+          screencapture -x mac-app.png || true
+          pgrep -x Tether
+          "$tether" ls local | grep 'demo.*attached'
+          pkill -x Tether
+          "$tether" shutdown
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'macOS'
+        with:
+          name: mac-app-screenshot
+          path: mac-app.png
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -4,7 +4,7 @@
 use crate::proto::*;
 use crate::screen::{RESET, Screen, Size, TermInfo, clean};
 use crate::term::{self, Input};
-use crate::transport::{Conn, Target};
+use crate::transport::Target;
 use anyhow::{Result, anyhow};
 use std::collections::VecDeque;
 use std::io::Write;

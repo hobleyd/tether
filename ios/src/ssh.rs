@@ -38,13 +38,6 @@ impl fmt::Display for KeyRefused {
 impl std::error::Error for NewHostKey {}
 impl std::error::Error for KeyRefused {}
 
-pub struct Conn {
-    pub link: Link<Request, Reply>,
-    pub host: String,
-    /// The SSH connection ends when this is dropped.
-    _ssh: Handle<Checker>,
-}
-
 pub fn new_key() -> Result<PrivateKey> {
     let mut seed = [0; 32];
     for part in seed.chunks_mut(8) {
@@ -138,7 +131,7 @@ pub async fn connect(server: &Server, key: &PrivateKey) -> Result<Conn> {
         loop {
             let mut link = proxy(&ssh, server).await?;
             match greet(&mut link, version).await? {
-                Greeting::Ready { host } => return Ok(Conn { link, host, _ssh: ssh }),
+                Greeting::Ready { host } => return Ok(Conn::new(link, host, ssh)),
                 // An older daemon hangs up on newer clients, so call again.
                 Greeting::Older(v) => version = v,
             }

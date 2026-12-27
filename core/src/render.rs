@@ -1,11 +1,11 @@
 //! Turns the screen into runs of text to draw, and touches into input.
 
-use tether_core::alacritty_terminal::grid::{Dimensions, Scroll};
-use tether_core::alacritty_terminal::index::{Column, Line};
-use tether_core::alacritty_terminal::term::TermMode;
-use tether_core::alacritty_terminal::term::cell::{Cell, Flags};
-use tether_core::alacritty_terminal::vte::ansi::{Color, NamedColor};
-use tether_core::screen::{Screen, TermInfo};
+use crate::screen::{Screen, TermInfo};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
 pub type Rgb = (u8, u8, u8);
 
@@ -31,15 +31,10 @@ const ANSI: [Rgb; 16] = [
     (0xff, 0xff, 0xff),
 ];
 
-/// What programs are told about this terminal.
-pub fn term_info() -> TermInfo {
+/// What programs are told about this terminal. `version` is its name and version.
+pub fn term_info(version: &str) -> TermInfo {
     let x = |(r, g, b): Rgb| Some(format!("rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}"));
-    TermInfo {
-        fg: x(FG),
-        bg: x(BG),
-        version: Some(concat!("tether-ios ", env!("CARGO_PKG_VERSION")).into()),
-        kitty_keyboard: false,
-    }
+    TermInfo { fg: x(FG), bg: x(BG), version: Some(version.into()), kitty_keyboard: false }
 }
 
 /// Cells in one row that share a style.
@@ -175,6 +170,11 @@ fn indexed(n: u8) -> Rgb {
     }
 }
 
+/// All of a line, as a selection.
+pub fn whole_line(screen: &Screen, line: i32) -> (At, At) {
+    ((line, 0), (line, screen.grid().columns() - 1))
+}
+
 /// The selected text, with soft-wrapped lines joined.
 pub fn selected_text(screen: &Screen, a: At, b: At) -> String {
     let (a, b) = (a.min(b), a.max(b));
@@ -243,13 +243,73 @@ pub fn scroll(screen: &mut Screen, steps: i32, (row, col): (usize, usize)) -> Ve
     vec![]
 }
 
+/// Whether the program wants mouse clicks for itself.
+pub fn wants_mouse(mode: TermMode) -> bool {
+    mode.intersects(MOUSE)
+}
+
 /// A tap as a mouse click, if the program wants clicks.
 pub fn click(screen: &Screen, at: (usize, usize)) -> Vec<u8> {
     let mode = screen.mode();
-    if !mode.intersects(MOUSE) {
+    [left_button(mode, Button::Down, at), left_button(mode, Button::Up, at)].concat()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Button {
+    Down,
+    /// Moved to another cell while down.
+    Drag,
+    Up,
+}
+
+/// What the left mouse button sends, if the program wants to know.
+pub fn left_button(mode: TermMode, b: Button, at: (usize, usize)) -> Vec<u8> {
+    let wanted = match b {
+        Button::Drag => TermMode::MOUSE_MOTION | TermMode::MOUSE_DRAG,
+        _ => MOUSE,
+    };
+    if !mode.intersects(wanted) {
         return vec![];
     }
-    [mouse(mode, 0, true, at), mouse(mode, 0, false, at)].concat()
+    mouse(mode, if b == Button::Drag { 32 } else { 0 }, b != Button::Up, at)
+}
+
+/// The web or mail address at a cell: a link the program made, or a plain URL.
+pub fn link(screen: &Screen, at: At) -> Option<String> {
+    let g = screen.grid();
+    let shown = -(g.history_size() as i32)..g.screen_lines() as i32;
+    if !shown.contains(&at.0) || at.1 >= g.columns() {
+        return None;
+    }
+    // Programs choose these, so nothing but ordinary links may be opened.
+    let safe = |u: &str| ["https://", "http://", "mailto:"].iter().any(|p| u.starts_with(p));
+    if let Some(h) = g[Line(at.0)][Column(at.1)].hyperlink() {
+        return Some(h.uri().to_owned()).filter(|u| safe(u));
+    }
+    // A long one continues on the next rows.
+    let last = Column(g.columns() - 1);
+    let wraps = |l: i32| g[Line(l)][last].flags.contains(Flags::WRAPLINE);
+    let mut top = at.0;
+    while top > shown.start && wraps(top - 1) {
+        top -= 1;
+    }
+    let mut bottom = at.0;
+    while bottom + 1 < shown.end && wraps(bottom) {
+        bottom += 1;
+    }
+    let cells: Vec<char> =
+        (top..=bottom).flat_map(|l| (0..g.columns()).map(move |c| g[Line(l)][Column(c)].c)).collect();
+    let part = |c: char| !c.is_whitespace() && !c.is_control() && !"\"'`<>()[]{}│".contains(c);
+    let here = (at.0 - top) as usize * g.columns() + at.1;
+    let from = cells[..here + 1].iter().rposition(|&c| !part(c)).map_or(0, |i| i + 1);
+    let to = cells[here..].iter().position(|&c| !part(c)).map_or(cells.len(), |i| here + i);
+    if from > here {
+        return None;
+    }
+    let word: String = cells[from..to].iter().collect();
+    let start = word.find("http")?;
+    let url = word[start..].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    safe(url).then(|| url.to_owned())
 }
 
 fn mouse(mode: TermMode, button: u8, down: bool, (row, col): (usize, usize)) -> Vec<u8> {
@@ -267,7 +327,7 @@ fn mouse(mode: TermMode, button: u8, down: bool, (row, col): (usize, usize)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tether_core::screen::Size;
+    use crate::screen::Size;
 
     fn screen(s: &str) -> Screen {
         let mut v = Screen::new(Size { cols: 10, rows: 3 }, false);
@@ -320,5 +380,25 @@ mod tests {
         assert_eq!(scroll(&mut s, -1, (1, 2)), b"\x1b[<65;3;2M");
         assert_eq!(click(&s, (0, 0)), b"\x1b[<0;1;1M\x1b[<0;1;1m");
         assert_eq!(click(&screen(""), (0, 0)), b"");
+        // Dragging is reported only to programs that asked for it.
+        assert_eq!(left_button(s.mode(), Button::Drag, (1, 2)), b"");
+        let s = screen("\x1b[?1002h\x1b[?1006h");
+        assert_eq!(left_button(s.mode(), Button::Drag, (1, 2)), b"\x1b[<32;3;2M");
+        assert_eq!(left_button(s.mode(), Button::Up, (1, 2)), b"\x1b[<0;3;2m");
+    }
+
+    #[test]
+    fn links() {
+        let s = screen("(http://a.b/cdef).");
+        // It wraps after ten characters.
+        for at in [(0, 1), (0, 9), (1, 5)] {
+            assert_eq!(link(&s, at).as_deref(), Some("http://a.b/cdef"), "{at:?}");
+        }
+        for at in [(0, 0), (1, 6), (2, 0), (9, 0), (0, 99)] {
+            assert_eq!(link(&s, at), None, "{at:?}");
+        }
+        let osc = |u: &str| screen(&format!("\x1b]8;;{u}\x1b\\here\x1b]8;;\x1b\\"));
+        assert_eq!(link(&osc("https://x.y"), (0, 2)).as_deref(), Some("https://x.y"));
+        assert_eq!(link(&osc("file:///etc/passwd"), (0, 2)), None);
     }
 }

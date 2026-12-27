@@ -6,6 +6,7 @@ use anyhow::{Result, anyhow, bail};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tether_core::client::Changed;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -40,12 +41,13 @@ impl Drop for Manager {
 }
 
 impl Manager {
-    pub fn start(target: Target) -> Manager {
+    /// `changed` is called when the view may look different.
+    pub fn start(target: Target, changed: Changed) -> Manager {
         let view = View { status: Status::Connecting, host: String::new(), sessions: vec![] };
         let view = Arc::new(Mutex::new(view));
         let paused = Arc::new(AtomicBool::new(false));
         let (calls, rx) = mpsc::channel(8);
-        let task = tokio::spawn(run(target.clone(), view.clone(), paused.clone(), rx));
+        let task = tokio::spawn(run(target.clone(), view.clone(), paused.clone(), rx, changed));
         Manager { target, view, calls, paused, task }
     }
 
@@ -89,6 +91,7 @@ async fn run(
     view: Arc<Mutex<View>>,
     paused: Arc<AtomicBool>,
     mut calls: mpsc::Receiver<Call>,
+    changed: Changed,
 ) {
     let mut failures = 0u32;
     loop {
@@ -101,9 +104,12 @@ async fn run(
                     let request = if quiet { Request::Ping } else { Request::List };
                     match conn.call(request).await {
                         Ok(Reply::Sessions(s)) => {
-                            let mut v = view.lock().unwrap();
-                            v.status = Status::Online;
-                            v.sessions = s;
+                            {
+                                let mut v = view.lock().unwrap();
+                                v.status = Status::Online;
+                                v.sessions = s;
+                            }
+                            changed();
                         }
                         Ok(_) => {}
                         Err(e) => break e,
@@ -126,6 +132,7 @@ async fn run(
             Err(e) => e,
         };
         view.lock().unwrap().status = Status::Offline(format!("{error:#}"));
+        changed();
         let retry = tokio::time::sleep(Duration::from_secs((2 << failures.min(4)).min(30)));
         failures += 1;
         tokio::pin!(retry);
@@ -136,6 +143,7 @@ async fn run(
                     None => return,
                     Some((Request::List, _)) => {
                         view.lock().unwrap().status = Status::Connecting;
+                        changed();
                         break;
                     }
                     Some((_, reply)) => { let _ = reply.send(Err(anyhow!("not connected"))); }

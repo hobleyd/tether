@@ -53,6 +53,39 @@ tether new devbox --name api -C ~/src/api --run claude
 tether attach devbox:api
 ```
 
+## Mac app
+
+`mac/` is a Mac app for the same sessions, with the list at the left and a terminal
+at the right. It uses the same configuration, `ssh`, keys and daemon as `tether` in a
+terminal, so the two can be used side by side. It needs macOS 14. To build it on a
+Mac with Rust and Xcode's command line tools:
+
+```bash
+mac/build-app.sh --install       # into /Applications
+```
+
+The app in the GitHub releases (`tether-app-…`) is not notarized, so macOS blocks it
+at first; allow it under *Privacy & Security* in System Settings.
+
+| Key | |
+|---|---|
+| `⌘N` / `⇧⌘N` | new session / add a server |
+| `⇧⌘]` / `⇧⌘[` | next / previous session |
+| `⌘R` | reconnect now |
+| `⌘+` `⌘-` `⌘0` | text size |
+
+- Right-click a session or server to rename, end or remove it. Choosing another
+  session or quitting leaves the last one running.
+- If a server needs a host key accepted or a password, `ssh` asks in a window when
+  you add the server or click its error. Reconnecting still needs a key that works
+  without prompts.
+- Drag to select text. In programs that use the mouse, hold `⇧` or `⌥` while dragging.
+  `⌘`-click opens a link.
+- `⌥` types accents; *Edit › Use Option as Meta Key* changes that.
+- The Dock icon counts the sessions that want attention.
+- The app contains `tether` and starts this Mac's daemon with it if none is running.
+  For the `tether` command itself, install it as above.
+
 ## iPhone
 
 `ios/` is an iPhone app for the same sessions. It needs nothing extra on the
@@ -180,10 +213,12 @@ ssh_args = ["-i", "~/.ssh/devbox"]  # optional
 ## Development
 
 `cargo test --workspace` includes end-to-end tests that cut and freeze connections
-while data flows. The iPhone app's need `/usr/sbin/sshd`. `TETHER_STATE_DIR` and `TETHER_CONFIG` override the default locations.
+while data flows. Some need `/usr/sbin/sshd`. `TETHER_STATE_DIR` and `TETHER_CONFIG` override the default locations.
 
-`core/` holds what both clients share. In the iPhone app, only `ios/src/ui` needs a
-Mac to run; the rest is tested on any system.
+`core/` holds what all clients share, and `src/lib.rs` what the terminal client shares
+with the Mac app. Only `ios/src/ui` and `mac/src/ui` need a Mac to run; the rest is
+tested on any system. To check the Mac app's code elsewhere:
+`cargo clippy -p tether-mac --target aarch64-apple-darwin`.
 
 To release, bump `version` in `Cargo.toml` and push to `main`. GitHub Actions tests
 and builds every push, and publishes each version once.

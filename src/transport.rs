@@ -8,8 +8,9 @@ use std::io::{Read, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::FromRawFd;
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -18,13 +19,6 @@ use tokio::process::{Child, Command};
 pub enum Target {
     Local,
     Ssh { program: String, server: Server },
-}
-
-pub struct Conn {
-    pub link: Link<Request, Reply>,
-    pub host: String,
-    /// Killed when the connection is dropped.
-    _ssh: Option<Child>,
 }
 
 impl Target {
@@ -55,13 +49,14 @@ impl Target {
         loop {
             let (mut link, ssh) = self.open().await?;
             match greet(&mut link, version).await? {
-                Greeting::Ready { host } => return Ok(Conn { link, host, _ssh: ssh }),
+                Greeting::Ready { host } => return Ok(Conn::new(link, host, ssh)),
                 // An older daemon hangs up on newer clients, so call again.
                 Greeting::Older(v) => version = v,
             }
         }
     }
 
+    /// The ssh process, if any, is killed when it is dropped.
     async fn open(&self) -> Result<(Link<Request, Reply>, Option<Child>)> {
         Ok(match self {
             Target::Local => {
@@ -75,18 +70,6 @@ impl Target {
                 (link, Some(child))
             }
         })
-    }
-}
-
-impl Conn {
-    /// Send one request and wait for its reply. Not for attached connections.
-    pub async fn call(&mut self, req: Request) -> Result<Reply> {
-        self.link.tx.send(req).map_err(|_| anyhow!("connection lost"))?;
-        match tokio::time::timeout(Duration::from_secs(12), self.link.rx.recv()).await {
-            Ok(Some(r)) => Ok(r),
-            Ok(None) => bail!("connection lost"),
-            Err(_) => bail!("server is not responding"),
-        }
     }
 }
 
@@ -152,6 +135,31 @@ async fn connect_ssh(program: &str, server: &Server) -> Result<(Link<Request, Re
     bail!("{}", if msg.is_empty() { "ssh connection failed".into() } else { msg });
 }
 
+/// Connect with ssh free to ask questions, such as whether to trust a host key,
+/// through the program `askpass` (see SSH_ASKPASS in ssh(1)). For clients that
+/// have no terminal.
+pub async fn check_with_askpass(target: &Target, askpass: &Path) -> Result<()> {
+    let Target::Ssh { program, server } = target else { return Ok(()) };
+    let mut c = Command::new(program);
+    c.args(ssh_args(server, true, "--version")).stdin(Stdio::null()).kill_on_drop(true);
+    c.env("SSH_ASKPASS", askpass).env("SSH_ASKPASS_REQUIRE", "force");
+    // Tells a client that is its own askpass program what it is run for.
+    c.env("TETHER_ASKPASS", "1");
+    let out = tokio::time::timeout(Duration::from_secs(300), c.output()).await;
+    let out = out.map_err(|_| anyhow!("timed out"))?.with_context(|| format!("running {program}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    if matches!(out.status.code(), Some(126 | 127)) {
+        bail!("Connected, but tether was not found on {}.", server.ssh);
+    }
+    let errors = String::from_utf8_lossy(&out.stderr);
+    match errors.lines().rev().find(|l| !l.trim().is_empty()) {
+        Some(l) => bail!(crate::screen::clean(l.trim(), 200)),
+        None => bail!("ssh connection failed"),
+    }
+}
+
 /// Run ssh attached to the terminal so the user can accept a host key or see
 /// what is wrong. Returns whether tether answered.
 pub fn check_interactively(target: &Target) -> bool {
@@ -171,6 +179,18 @@ pub fn check_interactively(target: &Target) -> bool {
     }
 }
 
+static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
+
+/// Start this machine's daemon from `tether`, for clients that are another
+/// program themselves.
+pub fn set_program(tether: PathBuf) {
+    let _ = PROGRAM.set(tether);
+}
+
+fn tether_program() -> std::io::Result<PathBuf> {
+    PROGRAM.get().cloned().map_or_else(std::env::current_exe, Ok)
+}
+
 /// Connect to this machine's daemon, starting it if needed.
 fn connect_local() -> Result<std::os::unix::net::UnixStream> {
     let socket = paths::socket()?;
@@ -179,7 +199,7 @@ fn connect_local() -> Result<std::os::unix::net::UnixStream> {
     }
     let log =
         std::fs::OpenOptions::new().create(true).append(true).open(paths::state_dir()?.join("daemon.log"))?;
-    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    let mut cmd = std::process::Command::new(tether_program()?);
     cmd.arg("daemon").current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
     // SAFETY: setsid is async-signal-safe. It detaches the daemon from this
     // terminal or ssh connection.

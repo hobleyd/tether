@@ -4,7 +4,6 @@ use crate::config::{LOCAL, Server};
 use crate::manager::{Manager, Status, View};
 use crate::proto::*;
 use crate::screen::{TermInfo, clean};
-use crate::session::CLIENT_ENV;
 use crate::term;
 use crate::transport::Target;
 use anyhow::Result;
@@ -18,6 +17,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Padding, Paragraph};
 use std::io::stdout;
 use std::time::{Duration, Instant};
+use tether::CLIENT_ENV;
 use unicode_width::UnicodeWidthStr;
 
 pub enum Action {
@@ -320,7 +320,7 @@ impl Picker {
                         }
                     },
                 };
-                let s = server_from(&v[1], &v[0], port);
+                let s = Server::typed(&v[1], &v[0], port);
                 let taken = managers.iter().any(|m| m.target.name() == s.name);
                 match s.check() {
                     Err(e) => self.say(e.to_string()),
@@ -426,12 +426,6 @@ impl Picker {
             }
         }
     }
-}
-
-pub fn server_from(name: &str, ssh: &str, port: Option<u16>) -> Server {
-    let host = ssh.rsplit('@').next().unwrap_or(ssh);
-    let name = if name.is_empty() { host } else { name };
-    Server { name: name.into(), ssh: ssh.into(), port, remote_path: None, ssh_args: vec![] }
 }
 
 fn field(label: &'static str, hint: &'static str, value: &str) -> Field {

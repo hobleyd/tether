@@ -1,15 +1,14 @@
 //! One attached session. Keeps a screen up to date for the UI to draw, and
-//! rides out lost connections and the app being suspended.
+//! rides out lost connections, and the app or computer being suspended.
 
-use crate::ssh::Conn;
+use crate::proto::*;
+use crate::screen::{Screen, Size, TermInfo, clean};
 use anyhow::{Result, bail};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tether_core::proto::*;
-use tether_core::screen::{Screen, Size, TermInfo, clean};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -18,7 +17,7 @@ use tokio::time::Instant;
 /// Without any message for this long, the connection is considered dead.
 const DEAD_AFTER: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(2);
-/// After the app was suspended the connection has usually gone, so find out fast.
+/// After being suspended the connection has usually gone, so find out fast.
 const WAKE_LIMIT: Duration = Duration::from_secs(3);
 const MAX_QUEUED: usize = 1024 * 1024;
 
@@ -128,7 +127,7 @@ impl Client {
     pub fn rename(&self, name: String) {
         let _ = self.tx.send(Cmd::Rename(name));
     }
-    /// The app is on screen again.
+    /// The app or the computer was suspended until now.
     pub fn wake(&self) {
         let _ = self.tx.send(Cmd::Wake);
     }

@@ -1,7 +1,7 @@
 //! Wire protocol: length-prefixed postcard messages over any byte stream.
 
 use crate::screen::{Size, TermInfo};
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -204,6 +204,31 @@ pub enum Greeting {
     },
     /// The daemon speaks only this version: connect again and offer it.
     Older(u32),
+}
+
+/// A connection to a daemon that has answered.
+pub struct Conn {
+    pub link: Link<Request, Reply>,
+    pub host: String,
+    /// What the connection runs over, such as an ssh process. It ends when
+    /// this is dropped.
+    _over: Box<dyn Send>,
+}
+
+impl Conn {
+    pub fn new(link: Link<Request, Reply>, host: String, over: impl Send + 'static) -> Conn {
+        Conn { link, host, _over: Box::new(over) }
+    }
+
+    /// Send one request and wait for its reply. Not for attached connections.
+    pub async fn call(&mut self, req: Request) -> Result<Reply> {
+        self.link.tx.send(req).map_err(|_| anyhow!("connection lost"))?;
+        match tokio::time::timeout(Duration::from_secs(12), self.link.rx.recv()).await {
+            Ok(Some(r)) => Ok(r),
+            Ok(None) => bail!("connection lost"),
+            Err(_) => bail!("server is not responding"),
+        }
+    }
 }
 
 /// Greet the daemon, offering to speak `version`.

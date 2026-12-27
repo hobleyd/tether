@@ -3,7 +3,7 @@ name = "tether-core"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
-description = "The wire protocol and screen state shared by the tether binary and the iOS app"
+description = "The wire protocol and screen state shared by the tether binary and the apps"
 
 [dependencies]
 alacritty_terminal = { version = "0.26", default-features = false }
@@ -11,4 +11,4 @@ anyhow = "1.0.105"
 getrandom = "0.4.4"
 postcard = { version = "1", features = ["use-std"] }
 serde = { version = "1.0.230", features = ["derive"] }
-tokio = { version = "1.55.0", features = ["rt", "io-util", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["rt", "io-util", "sync", "time", "macros"] }

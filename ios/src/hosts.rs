@@ -2,7 +2,7 @@
 
 use crate::client::Changed;
 use crate::servers::Server;
-use crate::ssh::{self, Conn, KeyRefused, NewHostKey};
+use crate::ssh::{self, KeyRefused, NewHostKey};
 use anyhow::{Result, anyhow, bail};
 use russh::keys::PrivateKey;
 use std::sync::{Arc, Mutex};
@@ -162,7 +162,7 @@ impl Worker {
         active: &mut watch::Receiver<bool>,
     ) -> Result<()> {
         loop {
-            if let Reply::Sessions(s) = ask(&mut conn, Request::List).await? {
+            if let Reply::Sessions(s) = conn.call(Request::List).await? {
                 self.update(|v| *v = View { status: Status::Online, sessions: s });
             }
             tokio::select! {
@@ -173,7 +173,7 @@ impl Worker {
                     if matches!(req, Request::List) {
                         continue;
                     }
-                    let r = ask(&mut conn, req).await;
+                    let r = conn.call(req).await;
                     let failed = r.is_err();
                     let _ = reply.send(r);
                     if failed {
@@ -187,13 +187,4 @@ impl Worker {
 
 async fn hidden(active: &mut watch::Receiver<bool>) {
     let _ = active.wait_for(|a| !*a).await;
-}
-
-async fn ask(conn: &mut Conn, req: Request) -> Result<Reply> {
-    conn.link.tx.send(req).map_err(|_| anyhow!("connection lost"))?;
-    match tokio::time::timeout(Duration::from_secs(10), conn.link.rx.recv()).await {
-        Ok(Some(r)) => Ok(r),
-        Ok(None) => bail!("connection lost"),
-        Err(_) => bail!("the server is not responding"),
-    }
 }

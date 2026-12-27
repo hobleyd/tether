@@ -1,0 +1,30 @@
+[package]
+name = "tether-mac"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "tether for the Mac desktop"
+
+# Everything outside `ui` also builds on other systems, so it can be tested there.
+[lib]
+name = "tether_mac"
+
+[[bin]]
+name = "tether-mac"
+path = "src/main.rs"
+
+[dependencies]
+tether = { path = ".." }
+tether-core = { path = "../core" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+anyhow = "1.0.105"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = "0.3"
+objc2-foundation = "0.3"
+tokio = { version = "1.55.0", features = ["rt-multi-thread"] }
