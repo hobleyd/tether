@@ -6,13 +6,14 @@ use super::{after, list_changed, menus, sidebar, terminal_changed};
 use crate::rows::{self, Row};
 use anyhow::{Context, Result, bail};
 use objc2::rc::{Retained, Weak};
-use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::{
     NSActivityOptions, NSArray, NSIndexSet, NSNotification, NSObjectProtocol, NSProcessInfo, NSUserDefaults,
 };
 use std::cell::{Cell, OnceCell, RefCell};
+use std::ffi::CStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tether::CLIENT_ENV;
@@ -30,7 +31,14 @@ const FONT_SIZE: &str = "FontSize";
 const OPTION_IS_META: &str = "OptionIsMeta";
 /// As `server:name`.
 const LAST_SESSION: &str = "LastSession";
-const NEW_SESSION_ITEM: &str = "au.com.sharpblue.tether.new-session";
+/// The toolbar's buttons: identifier, label, SF Symbol, action.
+const BUTTONS: [(&str, &str, &str, &CStr); 5] = [
+    ("au.com.sharpblue.tether.add-server", "Add Server", "externaldrive.badge.plus", c"addServer:"),
+    ("au.com.sharpblue.tether.reconnect", "Reconnect", "arrow.clockwise", c"reconnect:"),
+    ("au.com.sharpblue.tether.rename-session", "Rename Session", "pencil", c"renameSession:"),
+    ("au.com.sharpblue.tether.end-session", "End Session", "xmark.circle", c"endSession:"),
+    ("au.com.sharpblue.tether.new-session", "New Session", "plus", c"newSession:"),
+];
 const YELLOW: Rgb = (0xe5, 0xc0, 0x7b);
 const GREEN: Rgb = (0x8c, 0xc5, 0x70);
 
@@ -167,7 +175,8 @@ define_class!(
             id: &NSToolbarItemIdentifier,
             _: bool,
         ) -> Option<Retained<NSToolbarItem>> {
-            (id.to_string() == NEW_SESSION_ITEM).then(|| self.new_session_item(id))
+            let id_str = id.to_string();
+            BUTTONS.iter().find(|b| b.0 == id_str).map(|b| self.button(id, b.1, b.2, b.3))
         }
 
         #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
@@ -215,23 +224,18 @@ define_class!(
     unsafe impl NSMenuItemValidation for Controller {
         #[unsafe(method(validateMenuItem:))]
         fn validate(&self, item: &NSMenuItem) -> bool {
-            let action = item.action();
-            let is = |s| action == Some(s);
-            // One question at a time.
-            let busy = NSApplication::sharedApplication(self.mtm()).modalWindow().is_some();
-            if is(sel!(toggleOptionIsMeta:)) {
+            if item.action() == Some(sel!(toggleOptionIsMeta:)) {
                 let on = self.parts().term.option_is_meta();
                 item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
             }
-            if busy {
-                false
-            } else if is(sel!(renameSession:)) || is(sel!(endSession:)) {
-                self.current().is_some()
-            } else if is(sel!(removeServer:)) {
-                self.ivars().managers.borrow().len() > 1
-            } else {
-                true
-            }
+            self.enabled(item.action())
+        }
+    }
+
+    unsafe impl NSToolbarItemValidation for Controller {
+        #[unsafe(method(validateToolbarItem:))]
+        fn validate_toolbar_item(&self, item: &NSToolbarItem) -> bool {
+            self.enabled(item.action())
         }
     }
 
@@ -374,15 +378,20 @@ define_class!(
 );
 
 fn toolbar_items() -> Retained<NSArray<NSToolbarItemIdentifier>> {
-    let new = ns(NEW_SESSION_ITEM);
+    // Adding a server sits over the sidebar; the rest act on sessions.
+    let add_server = ns(BUTTONS[0].0);
+    let session: Vec<_> = BUTTONS[1..].iter().map(|b| ns(b.0)).collect();
     // SAFETY: constants.
     unsafe {
-        NSArray::from_slice(&[
+        let mut items = vec![
             NSToolbarToggleSidebarItemIdentifier,
+            NSToolbarFlexibleSpaceItemIdentifier,
+            &*add_server,
             NSToolbarSidebarTrackingSeparatorItemIdentifier,
             NSToolbarFlexibleSpaceItemIdentifier,
-            &*new,
-        ])
+        ];
+        items.extend(session.iter().map(|i| &**i));
+        NSArray::from_slice(&items)
     }
 }
 
@@ -540,22 +549,42 @@ impl Controller {
         self.refresh_list();
     }
 
-    fn new_session_item(&self, id: &NSToolbarItemIdentifier) -> Retained<NSToolbarItem> {
+    fn button(
+        &self,
+        id: &NSToolbarItemIdentifier,
+        label: &str,
+        symbol: &str,
+        action: &CStr,
+    ) -> Retained<NSToolbarItem> {
         let i = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), id);
-        i.setLabel(&ns("New Session"));
-        i.setToolTip(Some(&ns("New session")));
+        i.setLabel(&ns(label));
+        i.setToolTip(Some(&ns(label)));
         i.setBordered(true);
-        let plus = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &ns("plus"),
-            Some(&ns("New session")),
-        );
-        i.setImage(plus.as_deref());
-        // SAFETY: the action is defined below and takes its sender.
+        let image =
+            NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), Some(&ns(label)));
+        i.setImage(image.as_deref());
+        // SAFETY: every action in BUTTONS is defined on the controller and
+        // takes its sender.
         unsafe {
             i.setTarget(Some(self));
-            i.setAction(Some(sel!(newSession:)));
+            i.setAction(Some(Sel::register(action)));
         }
         i
+    }
+
+    /// Whether a menu item or toolbar button with this action can be used now.
+    fn enabled(&self, action: Option<Sel>) -> bool {
+        let is = |s| action == Some(s);
+        // One question at a time.
+        if NSApplication::sharedApplication(self.mtm()).modalWindow().is_some() {
+            false
+        } else if is(sel!(renameSession:)) || is(sel!(endSession:)) {
+            self.current().is_some()
+        } else if is(sel!(removeServer:)) {
+            self.ivars().managers.borrow().len() > 1
+        } else {
+            true
+        }
     }
 
     fn build_sidebar(&self) -> (Retained<NSTableView>, Retained<NSView>) {
@@ -564,7 +593,11 @@ impl Controller {
         let table = NSTableView::initWithFrame(NSTableView::alloc(mtm), start);
         let column = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns("row"));
         column.setResizingMask(NSTableColumnResizingOptions::AutoresizingMask);
+        column.setWidth(start.size.width);
         table.addTableColumn(&column);
+        // The one column is as wide as the sidebar, so a row's text can use it all.
+        table
+            .setColumnAutoresizingStyle(NSTableViewColumnAutoresizingStyle::FirstColumnOnlyAutoresizingStyle);
         table.setHeaderView(None);
         table.setStyle(NSTableViewStyle::SourceList);
         table.setAccessibilityLabel(Some(&ns("Sessions")));
