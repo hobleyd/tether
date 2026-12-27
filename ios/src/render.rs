@@ -227,12 +227,6 @@ pub fn own_scrollback(mode: TermMode) -> bool {
     !mode.intersects(MOUSE | TermMode::ALT_SCREEN)
 }
 
-/// How many rows a finger must travel for one step of `scroll`. A wheel notch
-/// moves most programs several lines.
-pub fn rows_per_step(screen: &Screen) -> i32 {
-    if screen.mode().intersects(MOUSE) { 3 } else { 1 }
-}
-
 /// Scroll by `steps`, positive towards older output, at a cell. Returns what
 /// to send if the program does its own scrolling.
 pub fn scroll(screen: &mut Screen, steps: i32, (row, col): (usize, usize)) -> Vec<u8> {

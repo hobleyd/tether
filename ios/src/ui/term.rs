@@ -23,6 +23,8 @@ use tether_core::screen::Size;
 pub const FONT_SIZES: std::ops::RangeInclusive<f64> = 7.0..=24.0;
 const CURSOR: Rgb = (0x4d, 0x74, 0xb0);
 const PAD: f64 = 3.0;
+/// The most rows a second to glide in a program that scrolls itself.
+const PROGRAM_ROWS: f64 = 120.0;
 
 struct Font {
     /// Regular, bold, italic, bold italic.
@@ -82,6 +84,10 @@ pub struct Ivars {
     /// Points scrolled but not yet enough for a row.
     scrolled: Cell<f64>,
     fling: RefCell<Option<Retained<NSTimer>>>,
+    /// Points a second, while gliding.
+    speed: Cell<f64>,
+    /// What was left of it when the finger came down again.
+    glide: Cell<f64>,
     pinch_from: Cell<f64>,
     toast: RefCell<Option<Toast>>,
 }
@@ -133,7 +139,10 @@ define_class!(
 
         #[unsafe(method(tapped:))]
         fn tapped(&self, g: &UITapGestureRecognizer) {
-            self.stop_fling();
+            // A tap while gliding only stops it.
+            if self.stop_fling() {
+                return;
+            }
             if self.ivars().selection.take().is_some() {
                 self.setNeedsDisplay();
             } else if !self.isFirstResponder() {
@@ -152,12 +161,13 @@ define_class!(
             let at = self.cell(g.locationInView(Some(self)));
             match g.state() {
                 UIGestureRecognizerState::Began => {
-                    self.stop_fling();
+                    let left = if self.stop_fling() { self.ivars().speed.get() } else { 0.0 };
+                    self.ivars().glide.set(left);
                     self.ivars().scrolled.set(0.0);
                     self.scroll(y, at);
                 }
                 UIGestureRecognizerState::Changed => self.scroll(y, at),
-                UIGestureRecognizerState::Ended => self.start_fling(g.velocityInView(Some(self)).y),
+                UIGestureRecognizerState::Ended => self.start_fling(g.velocityInView(Some(self)).y, at),
                 _ => {}
             }
         }
@@ -294,6 +304,8 @@ impl TermView {
             anchor: Cell::default(),
             scrolled: Cell::default(),
             fling: RefCell::default(),
+            speed: Cell::default(),
+            glide: Cell::default(),
             pinch_from: Cell::default(),
             toast: RefCell::default(),
         });
@@ -612,9 +624,8 @@ impl TermView {
         let height = iv.font.borrow().height;
         let out = self.with_client(|c| {
             let mut v = c.view();
-            let step = height * render::rows_per_step(&v.screen) as f64;
-            let steps = (total / step).trunc();
-            iv.scrolled.set(total - steps * step);
+            let steps = (total / height).trunc();
+            iv.scrolled.set(total - steps * height);
             if steps == 0.0 { vec![] } else { render::scroll(&mut v.screen, steps as i32, at) }
         });
         // Not `send`, which would jump back to the end.
@@ -624,29 +635,41 @@ impl TermView {
         self.setNeedsDisplay();
     }
 
-    /// Keep scrolling after a flick, but only through our own scrollback: a
-    /// program would be sent a flood of keys.
-    fn start_fling(&self, velocity: f64) {
-        let own = render::own_scrollback(self.mode());
-        if !own || velocity.abs() < 200.0 {
+    /// Keep scrolling after a flick, slowing down as other iOS views do. Flicking
+    /// again the same way adds to the speed that was left.
+    fn start_fling(&self, velocity: f64, at: (usize, usize)) {
+        let left = self.ivars().glide.take();
+        if velocity.abs() < 100.0 {
             return;
         }
+        let mut v = if left * velocity > 0.0 { velocity + left } else { velocity };
+        if !render::own_scrollback(self.mode()) {
+            // Each row is a message the program must act on; more than it can
+            // handle would keep it scrolling after the glide has stopped.
+            let most = PROGRAM_ROWS * self.ivars().font.borrow().height;
+            v = v.clamp(-most, most);
+        }
+        self.ivars().speed.set(v);
         let me = Weak::from(self);
-        let speed = Cell::new(velocity);
         let t = timer(1.0 / 60.0, true, move |t| {
-            let v = speed.get() * 0.96;
-            speed.set(v);
-            match me.load() {
-                Some(me) if v.abs() > 40.0 => me.scroll(v / 60.0, (0, 0)),
-                _ => t.invalidate(),
+            let Some(me) = me.load() else { return t.invalidate() };
+            let v = me.ivars().speed.get() * 0.967;
+            me.ivars().speed.set(v);
+            if v.abs() > 30.0 {
+                me.scroll(v / 60.0, at);
+            } else {
+                me.stop_fling();
             }
         });
         *self.ivars().fling.borrow_mut() = Some(t);
     }
 
-    fn stop_fling(&self) {
-        if let Some(t) = self.ivars().fling.take() {
+    /// Returns whether it was gliding.
+    fn stop_fling(&self) -> bool {
+        let t = self.ivars().fling.take();
+        if let Some(t) = &t {
             t.invalidate();
         }
+        t.is_some()
     }
 }
