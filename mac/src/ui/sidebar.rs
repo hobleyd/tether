@@ -10,6 +10,8 @@ use objc2_app_kit::*;
 const AMBER: (u8, u8, u8) = (0xf0, 0xb4, 0x40);
 /// The side of a button's square.
 const BUTTON: f64 = 18.0;
+/// The room under a server's + for the line below it.
+const SEPARATOR: f64 = 8.0;
 
 pub fn height(row: &Row) -> f64 {
     match &row.kind {
@@ -17,7 +19,8 @@ pub fn height(row: &Row) -> f64 {
         Kind::Session { .. } => 42.0,
         Kind::Note { retry: true, .. } => 64.0,
         Kind::Note { .. } => 24.0,
-        Kind::Add => 26.0,
+        // The button, then a line that ends the server's part of the list.
+        Kind::Add => 26.0 + SEPARATOR,
     }
 }
 
@@ -90,11 +93,16 @@ pub fn view(mtm: MainThreadMarker, row: &Row, width: f64, target: &AnyObject) ->
         Kind::Add => {
             let label = format!("New session on {}", row.server);
             let add = button(mtm, "plus.circle", &label, sel!(newSessionButton:), target);
-            add.setFrame(rect((width - BUTTON) / 2.0, (height - BUTTON) / 2.0, BUTTON, BUTTON));
+            let above = SEPARATOR + (height - SEPARATOR - BUTTON) / 2.0;
+            add.setFrame(rect((width - BUTTON) / 2.0, above, BUTTON, BUTTON));
             add.setAutoresizingMask(
                 NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxXMargin,
             );
             cell.addSubview(&add);
+            let line = NSBox::initWithFrame(NSBox::alloc(mtm), rect(2.0, SEPARATOR / 2.0, width - 4.0, 1.0));
+            line.setBoxType(NSBoxType::Separator);
+            line.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+            cell.addSubview(&line);
         }
     }
     cell
