@@ -1,0 +1,113 @@
+name: tether-release
+
+# Every push and pull request to main is tested and built for Ubuntu and macOS.
+# A push to main also publishes the builds as a GitHub release, once per
+# version: bump `version` in Cargo.toml to release. A published version is
+# never replaced, so an installed one always matches its number.
+#
+# Client and server are the same binary, so there is one archive per system.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu server and client
+            runner: ubuntu-24.04
+            platform: linux-x86_64
+            targets: x86_64-unknown-linux-gnu
+          - name: Mac client
+            runner: macos-latest
+            platform: macos-universal
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustup target add ${{ matrix.targets }}
+
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+      - name: Build and package
+        env:
+          TARGETS: ${{ matrix.targets }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          dir="tether-$version-$PLATFORM"
+          mkdir -p "dist/$dir"
+          bins=()
+          for t in $TARGETS; do
+            cargo build --locked --release --target "$t"
+            bins+=("target/$t/release/tether")
+          done
+          if [ "$RUNNER_OS" = macOS ]; then
+            lipo -create -output "dist/$dir/tether" "${bins[@]}"
+            codesign --force --sign - "dist/$dir/tether"
+          else
+            cp "${bins[0]}" "dist/$dir/tether"
+            strip "dist/$dir/tether"
+          fi
+          cp README.md "dist/$dir/"
+          "dist/$dir/tether" --version
+          COPYFILE_DISABLE=1 tar -czf "dist/$dir.tar.gz" -C dist "$dir"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish if this version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if gh release view "$version" >/dev/null 2>&1; then
+            echo "$version is already released; bump the version in Cargo.toml to publish."
+            exit 0
+          fi
+          (cd dist && sha256sum -- *.tar.gz | tee SHA256SUMS.txt)
+          gh release create "$version" --target "$GITHUB_SHA" --title "tether-$version" \
+            --generate-notes dist/*.tar.gz dist/SHA256SUMS.txt
