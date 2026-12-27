@@ -8,8 +8,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-/// Bump on any change to the messages below.
-pub const VERSION: u32 = 1;
+/// Bump on any change to the messages below. To stay compatible, only add
+/// variants, at the end, and send them only to peers that know them.
+pub const VERSION: u32 = 2;
+/// Oldest version still spoken. 2 added `Reply::Instance`.
+pub const MIN_VERSION: u32 = 1;
 /// Printed by `tether proxy` so the client can skip login banners.
 pub const MAGIC: &[u8] = b"\n\0tether-proxy\0\n";
 /// Unacknowledged output allowed in flight. Keeps Ctrl-C responsive.
@@ -108,6 +111,9 @@ pub enum Reply {
     },
     Renamed(String),
     Exited(i32),
+    /// Sent before `Attached`. Changes when the session is restored after a
+    /// restart: its programs are new ones, so older input is not for them.
+    Instance(u64),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

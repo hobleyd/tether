@@ -15,6 +15,10 @@ pub struct Config {
     /// the attached session's history.
     #[serde(default = "yes")]
     pub clear_scrollback: bool,
+    /// Read by this machine's daemon: keep sessions on disk, so they come back
+    /// after a reboot. This includes their scrollback.
+    #[serde(default = "yes")]
+    pub save_sessions: bool,
     /// SSH client to run.
     #[serde(default = "ssh")]
     pub ssh: String,

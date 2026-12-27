@@ -51,7 +51,27 @@ impl Target {
     }
 
     async fn connect_inner(&self) -> Result<Conn> {
-        let (mut link, ssh) = match self {
+        let mut version = VERSION;
+        loop {
+            let (mut link, ssh) = self.open().await?;
+            link.tx.send(Request::Hello { version })?;
+            match link.rx.recv().await {
+                Some(Reply::Hello { version: v, host }) if v == version => {
+                    return Ok(Conn { link, host, _ssh: ssh });
+                }
+                // An older daemon hangs up on newer clients, so call again.
+                Some(Reply::Hello { version: v, .. }) if (MIN_VERSION..version).contains(&v) => version = v,
+                Some(Reply::Hello { version: v, .. }) => bail!(
+                    "protocol mismatch (daemon {v}, client {VERSION}): install the same tether \
+                     on both, then restart the daemon there"
+                ),
+                _ => bail!("connection closed during the handshake"),
+            }
+        }
+    }
+
+    async fn open(&self) -> Result<(Link<Request, Reply>, Option<Child>)> {
+        Ok(match self {
             Target::Local => {
                 let std = tokio::task::spawn_blocking(connect_local).await??;
                 std.set_nonblocking(true)?;
@@ -62,16 +82,7 @@ impl Target {
                 let (link, child) = connect_ssh(program, server).await?;
                 (link, Some(child))
             }
-        };
-        link.tx.send(Request::Hello { version: VERSION })?;
-        match link.rx.recv().await {
-            Some(Reply::Hello { version: VERSION, host }) => Ok(Conn { link, host, _ssh: ssh }),
-            Some(Reply::Hello { version, .. }) => bail!(
-                "protocol mismatch (daemon {version}, client {VERSION}): install the same tether \
-                 on both, then restart the daemon with `tether shutdown` there (ends its sessions)"
-            ),
-            _ => bail!("connection closed during the handshake"),
-        }
+        })
     }
 }
 

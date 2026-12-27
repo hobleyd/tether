@@ -63,6 +63,7 @@ impl World {
             .args(args)
             .env("TETHER_STATE_DIR", self.path("state"))
             .env("TETHER_CONFIG", self.path("config.toml"))
+            .env("CLAUDE_CONFIG_DIR", self.path("claude-home"))
             .env_remove("TETHER_SESSION")
             .output()
             .unwrap()
@@ -81,6 +82,7 @@ impl World {
         cmd.args(args);
         cmd.env("TETHER_STATE_DIR", self.path("state"));
         cmd.env("TETHER_CONFIG", self.path("config.toml"));
+        cmd.env("CLAUDE_CONFIG_DIR", self.path("claude-home"));
         cmd.env("TERM", "xterm-256color");
         cmd.env_remove("TETHER_SESSION");
         // Lets a server without `remote_path` find the binary under test.
@@ -103,6 +105,23 @@ impl World {
             }
         });
         Terminal { term, writer, child, _master: pty.master }
+    }
+
+    /// The pid of the daemon, by asking what holds its socket.
+    fn daemon(&self) -> i32 {
+        let o = Command::new("lsof").arg("-t").arg(self.path("state/daemon.lock")).output().unwrap();
+        String::from_utf8(o.stdout).unwrap().trim().parse().expect("no single daemon")
+    }
+
+    /// Stop the daemon as a reboot would. The next command starts a new one.
+    fn reboot(&self, sig: i32) {
+        let pid = self.daemon();
+        unsafe { libc::kill(pid, sig) };
+        let start = Instant::now();
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(start.elapsed() < Duration::from_secs(8), "the daemon did not stop");
+            sleep(50);
+        }
     }
 
     /// Connections made so far, most recent last.
@@ -267,6 +286,101 @@ fn output_of_a_program_that_ended_unattended_is_kept() {
     t.send(" ");
     t.wait_text("[session ended]");
     assert!(!w.ok(&["ls"]).contains("brief"));
+}
+
+#[test]
+fn sessions_come_back_after_a_reboot() {
+    let w = World::new();
+    let dir = std::fs::canonicalize(w.dir.path()).unwrap().join("work dir");
+    std::fs::create_dir(&dir).unwrap();
+    w.ok(&["new", "-d", "-n", "one"]);
+    w.ok(&["new", "-d", "-n", "gone"]);
+    w.ok(&["new", "-d", "-n", "done", "-r", "echo last-''words; exit 3"]);
+    let mut t = w.terminal(&["attach", "one"]);
+    sleep(1000);
+    t.send(&format!("cd '{}'; clear; for i in $(seq 1 200); do echo n$i; done\r", dir.display()));
+    t.wait("output", 10, |l| numbers(l).len() == 200);
+    // Left running: must be offered again, not run.
+    t.send("sh -c 'echo ran >> ran; sleep 1000'\r");
+    sleep(500);
+    w.ok(&["rename", "one", "renamed"]);
+    w.ok(&["kill", "gone"]);
+    // Past the time in which an exit could be part of the shutdown, and at
+    // least one save, which notes the running program.
+    sleep(11_000);
+    w.reboot(libc::SIGTERM);
+
+    // The attached client finds the restored session by itself.
+    t.wait_text("restored after a restart");
+    t.wait("the scrollback", 10, |l| numbers(l) == (1..=200).collect::<Vec<_>>());
+    t.wait("the offer", 15, |l| {
+        l.iter().rev().take_while(|l| !l.contains("restored")).any(|l| l.contains("sleep 1000"))
+    });
+    sleep(500);
+    assert_eq!(std::fs::read_to_string(dir.join("ran")).unwrap(), "ran\n", "it was run again");
+    t.send("\x03");
+    // Linux drops input that arrives together with an interrupt.
+    sleep(300);
+    t.send("pwd | sed s/^/in:/\r");
+    t.wait_text(&format!("in:{}", dir.display()).chars().take(79).collect::<String>());
+
+    let list = w.ok(&["ls", "local"]);
+    assert!(list.contains("local:renamed") && list.contains("local:done\tended (3)"), "{list}");
+    assert!(!list.contains("gone"));
+    let t = w.terminal(&["attach", "done"]);
+    t.wait_text("last-words");
+    drop(t);
+
+    // A crash or power cut gives no warning at all.
+    w.reboot(libc::SIGKILL);
+    assert!(w.ok(&["ls", "local"]).contains("local:renamed"));
+    // An explicit shutdown means the sessions are over.
+    w.ok(&["shutdown"]);
+    sleep(1500);
+    assert_eq!(w.ok(&["ls", "local"]), "");
+}
+
+/// Stands in for Claude Code, which records its conversation per process.
+#[test]
+fn claude_conversations_are_resumed() {
+    let w = World::new();
+    let claude = w.path("claude-home");
+    std::fs::create_dir_all(claude.join("sessions")).unwrap();
+    std::fs::create_dir_all(claude.join("projects/p")).unwrap();
+    std::fs::write(claude.join("projects/p/conv-1.jsonl"), "").unwrap();
+    let bin = w.path("claude");
+    std::fs::write(
+        &bin,
+        format!(
+            r#"#!/bin/sh
+echo "claude-args[$*]"
+echo "{{\"pid\":$$,\"sessionId\":\"conv-1\",\"cwd\":\"$PWD\",\"kind\":\"interactive\"}}" > {}/sessions/$$.json
+trap 'exit 0' HUP TERM
+while :; do sleep 0.2; done
+"#,
+            claude.display()
+        ),
+    )
+    .unwrap();
+    Command::new("chmod").arg("+x").arg(&bin).status().unwrap();
+    // Tests cannot change the login shell's PATH, so define a function.
+    let define = format!("claude() {{ {} \"$@\"; }}", bin.display());
+    w.ok(&["new", "-d", "-n", "c", "-C", w.dir.path().to_str().unwrap()]);
+    let mut t = w.terminal(&["attach", "c"]);
+    sleep(1000);
+    t.send(&format!("{define}\r"));
+    sleep(300);
+    t.send("claude --model opus 'first prompt'\r");
+    t.wait_text("claude-args[--model opus first prompt]");
+    sleep(6000);
+    w.reboot(libc::SIGTERM);
+    // Typed for Claude while the server is away; must not reach the new shell.
+    t.send("touch oops\r");
+    t.wait_text("what you typed meanwhile was not sent");
+    t.send(" ");
+    t.wait_text("claude --model opus --resume conv-1");
+    sleep(1000);
+    assert!(!w.path("oops").exists(), "queued input reached the new shell");
 }
 
 #[test]

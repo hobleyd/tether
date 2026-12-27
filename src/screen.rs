@@ -55,7 +55,7 @@ impl Dimensions for Size {
 }
 
 /// What the user's real terminal told us about itself.
-#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct TermInfo {
     /// `rgb:rrrr/gggg/bbbb`
     pub fg: Option<String>,
@@ -178,6 +178,12 @@ impl Screen {
 
     pub fn snapshot(&mut self) -> Vec<u8> {
         self.inner.snapshot()
+    }
+
+    /// Scrollback and main screen only, without any state a program set. Ends
+    /// at the start of a new line.
+    pub fn history(&mut self) -> Vec<u8> {
+        self.inner.history()
     }
 
     /// Redraw one visible row and put the cursor back; used to remove overlays.
@@ -472,26 +478,50 @@ impl Inner {
         }
     }
 
+    /// Run `f` on the main screen while a program shows the alternate one. It is
+    /// only reachable by swapping to it, and swapping back clears the other.
+    fn with_main(&mut self, f: impl FnOnce(&Grid<Cell>)) {
+        let saved = self.term.grid().clone();
+        self.term.swap_alt();
+        f(self.term.grid());
+        self.term.swap_alt();
+        *self.term.grid_mut() = saved;
+    }
+
+    fn history(&mut self) -> Vec<u8> {
+        let mut out = vec![];
+        let mut write = |g: &Grid<Cell>| {
+            let bottom = g.screen_lines() as i32 - 1;
+            let used = (0..=bottom).rev().find(|&l| occupied(g, Line(l), g.columns()) > 0);
+            let empty = used.is_none() && g.history_size() == 0;
+            if !empty {
+                paint(g, used.unwrap_or(-1), &mut out);
+                out.extend_from_slice(b"\r\n");
+            }
+        };
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.with_main(write);
+        } else {
+            write(self.term.grid());
+        }
+        out
+    }
+
     fn snapshot(&mut self) -> Vec<u8> {
         let mut out = vec![];
         let alt = self.term.mode().contains(TermMode::ALT_SCREEN);
         if alt {
-            // The hidden primary screen is only reachable by swapping to it,
-            // and swapping back clears the alternate one.
-            let saved = self.term.grid().clone();
-            self.term.swap_alt();
-            let g = self.term.grid();
-            paint(g, &mut out);
-            put_cursor(&g.cursor, 0, &mut out);
+            self.with_main(|g| {
+                paint(g, g.screen_lines() as i32 - 1, &mut out);
+                put_cursor(&g.cursor, 0, &mut out);
+            });
             for f in &self.tracked.kitty_main {
                 let _ = write!(out, "\x1b[>{f}u");
             }
-            self.term.swap_alt();
-            *self.term.grid_mut() = saved;
             out.extend_from_slice(b"\x1b[?1049h\x1b[0m\x1b[H\x1b[2J");
         }
         let g = self.term.grid();
-        paint(g, &mut out);
+        paint(g, g.screen_lines() as i32 - 1, &mut out);
         let t = &self.tracked;
         for f in if alt { &t.kitty_alt } else { &t.kitty_main } {
             let _ = write!(out, "\x1b[>{f}u");
@@ -564,10 +594,10 @@ fn put_cursor(c: &Cursor<Cell>, top: i32, out: &mut Vec<u8>) {
     Pen::default().style(&c.template, out);
 }
 
-/// Write scrollback and screen from the home position of an empty terminal.
-fn paint(g: &Grid<Cell>, out: &mut Vec<u8>) {
+/// Write scrollback and screen, up to line `last`, from the home position of an
+/// empty terminal.
+fn paint(g: &Grid<Cell>, last: i32, out: &mut Vec<u8>) {
     let cols = g.columns();
-    let last = g.screen_lines() as i32 - 1;
     let mut pen = Pen::default();
     out.extend_from_slice(b"\x1b[0m\x1b[H");
     for l in -(g.history_size() as i32)..=last {
@@ -762,6 +792,27 @@ mod tests {
         round_trip("\x1b[5;5H\x1b7\x1b[1;1Hsaved elsewhere");
         round_trip("\x1b(0lqk\x1b(B\x1b[?25l\x1b[?2004h\x1b[?1004h\x1b[?1000h\x1b[?1006h\x1b=");
         round_trip(&format!("{scroll}\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[2;2Halt screen\x1b[?1h"));
+    }
+
+    #[test]
+    fn history_keeps_text_but_no_program_state() {
+        let text = |s: &Screen| -> Vec<String> {
+            let row = |r: Vec<Cell>| r.iter().map(|c| c.c).collect::<String>().trim_end().to_owned();
+            s.dump().into_iter().map(row).filter(|l| !l.is_empty()).collect()
+        };
+        let lines: String = (0..30).map(|i| format!("line {i}\r\n")).collect();
+        for tail in ["$ ", "\x1b[?1049h\x1b[?1000h\x1b[?25lfull screen"] {
+            let mut a = screen(&format!("{lines}{tail}"));
+            let before = a.snapshot();
+            let mut b = Screen::new(SIZE, true);
+            b.process(&a.history(), &mut vec![]);
+            assert_eq!(a.snapshot(), before, "history() changed the screen");
+            assert_eq!(text(&b)[..30], (0..30).map(|i| format!("line {i}")).collect::<Vec<_>>());
+            assert!(!text(&b).iter().any(|l| l.contains("full screen")));
+            assert_eq!(b.inner.term.grid().cursor.point.column.0, 0);
+            assert_eq!(b.inner.term.mode(), Screen::new(SIZE, true).inner.term.mode());
+        }
+        assert!(Screen::new(SIZE, true).history().is_empty());
     }
 
     #[test]

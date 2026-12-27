@@ -1,18 +1,22 @@
 //! The per-user daemon that owns all sessions on a machine. It listens only on
 //! a Unix socket; remote clients reach it through `tether proxy` over SSH.
 
+use crate::config::Config;
 use crate::paths;
 use crate::proto::*;
 use crate::screen::clean;
 use crate::session::Session;
+use crate::store;
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 type Conn = Link<Reply, Request>;
@@ -20,7 +24,15 @@ type Conn = Link<Reply, Request>;
 #[derive(Default)]
 struct Daemon {
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
+    /// Whether sessions are kept on disk. Held while writing or deleting there,
+    /// so a forgotten session is not written back.
+    disk: Mutex<bool>,
+    save_now: Notify,
+    stopping: AtomicBool,
 }
+
+/// How often to look for changes worth saving.
+const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 
@@ -37,15 +49,32 @@ pub async fn run() -> Result<()> {
         bail!("a tether daemon is already running");
     }
     raise_file_limit();
+    let daemon = Arc::new(Daemon::default());
+    // Before listening, so no client sees an incomplete list.
+    daemon.restore();
     // Holding the lock means any existing socket is stale.
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).with_context(|| socket.display().to_string())?;
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
     eprintln!("tether daemon {} listening on {}", env!("CARGO_PKG_VERSION"), socket.display());
 
-    let daemon = Arc::new(Daemon::default());
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    let d = daemon.clone();
+    tokio::spawn(async move {
+        loop {
+            let _ = tokio::time::timeout(SAVE_EVERY, d.save_now.notified()).await;
+            let d = d.clone();
+            let _ = tokio::task::spawn_blocking(move || d.save(false)).await;
+        }
+    });
     loop {
-        match listener.accept().await {
+        let accepted = tokio::select! {
+            a = listener.accept() => a,
+            _ = term.recv() => break,
+            _ = int.recv() => break,
+        };
+        match accepted {
             Ok((stream, _)) => {
                 let d = daemon.clone();
                 tokio::spawn(async move {
@@ -60,6 +89,9 @@ pub async fn run() -> Result<()> {
             }
         }
     }
+    let _ = std::fs::remove_file(&socket);
+    daemon.stop().await;
+    Ok(())
 }
 
 fn raise_file_limit() {
@@ -74,6 +106,81 @@ fn raise_file_limit() {
 }
 
 impl Daemon {
+    /// Bring back the sessions of the previous daemon.
+    fn restore(&self) {
+        let keep = match Config::load() {
+            Ok(c) => c.save_sessions,
+            Err(e) => {
+                eprintln!("not saving or restoring sessions: {e:#}");
+                return;
+            }
+        };
+        *self.disk.lock().unwrap() = keep;
+        if !keep {
+            if let Err(e) = store::delete_all() {
+                eprintln!("deleting saved sessions: {e:#}");
+            }
+            return;
+        }
+        for (id, saved, history) in store::load().unwrap_or_else(|e| {
+            eprintln!("reading saved sessions: {e:#}");
+            vec![]
+        }) {
+            let name = saved.name.clone();
+            match Session::restore(id, saved, &history) {
+                Ok(s) => {
+                    self.sessions.lock().unwrap().insert(id, s);
+                }
+                Err(e) => eprintln!("restoring \"{name}\": {e:#}"),
+            }
+        }
+    }
+
+    fn save(&self, last: bool) {
+        // Once stopping, only the final save counts: the programs are going away.
+        if self.stopping.load(Ordering::SeqCst) && !last {
+            return;
+        }
+        let all: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
+        for s in all {
+            if !last {
+                s.observe();
+            }
+            let disk = self.disk.lock().unwrap();
+            // Checked again under the lock, as the daemon may have begun stopping.
+            let stale = self.stopping.load(Ordering::SeqCst) && !last;
+            if !*disk || stale || !self.sessions.lock().unwrap().contains_key(&s.id) {
+                continue;
+            }
+            if let Err(e) = s.save(last) {
+                eprintln!("saving a session: {e:#}");
+            }
+        }
+    }
+
+    /// Save everything, then let the programs end properly.
+    async fn stop(self: Arc<Self>) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let all: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
+        // Hang up on clients first: they would take the programs' end for the
+        // session's, and have it deleted.
+        all.iter().for_each(|s| s.notify());
+        let d = self.clone();
+        let _ = tokio::task::spawn_blocking(move || d.save(true)).await;
+        all.iter().for_each(|s| s.kill());
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while all.iter().any(|s| s.alive()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn forget(&self, id: SessionId) {
+        let disk = self.disk.lock().unwrap();
+        if *disk {
+            store::delete(id);
+        }
+    }
+
     async fn serve(&self, stream: UnixStream) -> Result<()> {
         // The directory is already private; this also covers a mistake there.
         if stream.peer_cred()?.uid() != paths::uid() {
@@ -81,19 +188,24 @@ impl Daemon {
         }
         let (r, w) = stream.into_split();
         let mut conn: Conn = Link::new(r, w);
-        match tokio::time::timeout(IDLE_LIMIT, conn.rx.recv()).await {
+        let version = match tokio::time::timeout(IDLE_LIMIT, conn.rx.recv()).await {
             Ok(Some(Request::Hello { version })) => {
-                conn.tx.send(Reply::Hello { version: VERSION, host: paths::hostname() })?;
-                if version != VERSION {
+                let spoken = version.min(VERSION);
+                conn.tx.send(Reply::Hello { version: spoken.max(MIN_VERSION), host: paths::hostname() })?;
+                if spoken < MIN_VERSION {
                     return Ok(());
                 }
+                spoken
             }
             _ => return Ok(()),
-        }
+        };
         while let Ok(Some(req)) = tokio::time::timeout(IDLE_LIMIT, conn.rx.recv()).await {
+            if self.stopping.load(Ordering::SeqCst) {
+                return Ok(());
+            }
             if let Request::Attach(a) = req {
                 match self.get(a.id) {
-                    Ok(s) => return self.attached(conn, s, a).await,
+                    Ok(s) => return self.attached(conn, s, a, version).await,
                     Err(e) => conn.tx.send(Reply::Error(e.to_string()))?,
                 }
                 continue;
@@ -133,6 +245,7 @@ impl Daemon {
                 let id = random_id();
                 let s = Session::spawn(id, name, req)?;
                 sessions.insert(id, s.clone());
+                self.save_now.notify_one();
                 Reply::Created(s.info())
             }
             Request::Rename { id, name } => {
@@ -141,6 +254,7 @@ impl Daemon {
                 let s = sessions.get(&id).context("that session no longer exists")?;
                 s.lock().name = name;
                 s.notify();
+                self.save_now.notify_one();
                 Reply::Ok
             }
             Request::Kill { id } => {
@@ -148,11 +262,14 @@ impl Daemon {
                 if let Some(s) = removed {
                     s.kill();
                 }
+                self.forget(id);
                 Reply::Ok
             }
             Request::Shutdown => {
-                for (_, s) in self.sessions.lock().unwrap().drain() {
+                let all: Vec<_> = self.sessions.lock().unwrap().drain().collect();
+                for (id, s) in all {
                     s.kill();
+                    self.forget(id);
                 }
                 Reply::Ok
             }
@@ -191,7 +308,7 @@ impl Drop for Presence {
 }
 
 impl Daemon {
-    async fn attached(&self, mut conn: Conn, s: Arc<Session>, a: Attach) -> Result<()> {
+    async fn attached(&self, mut conn: Conn, s: Arc<Session>, a: Attach, version: u32) -> Result<()> {
         let me = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
         let mut changed = s.subscribe();
         let mut size = a.size;
@@ -208,6 +325,9 @@ impl Daemon {
             st.resize(size);
             cursor = a.resume.filter(|&o| st.log.holds(o));
             name = st.name.clone();
+            if version >= 2 {
+                conn.tx.send(Reply::Instance(s.instance))?;
+            }
             conn.tx.send(Reply::Attached { name: name.clone(), input_offset, ended: st.exited.is_some() })?;
         }
         // Any earlier connection of this client should notice it was replaced.
@@ -219,6 +339,9 @@ impl Daemon {
         loop {
             // Send whatever the window allows.
             loop {
+                if self.stopping.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
                 let mut st = s.lock();
                 if st.clients.get(&a.client).is_none_or(|c| c.conn != me) {
                     return Ok(());

@@ -4,9 +4,11 @@ mod daemon;
 mod manager;
 mod paths;
 mod picker;
+mod process;
 mod proto;
 mod screen;
 mod session;
+mod store;
 mod term;
 mod tokenizer;
 mod transport;
@@ -74,7 +76,7 @@ enum Cmd {
     },
     /// Remove a server from the list; its sessions keep running
     Remove { name: String },
-    /// Stop this machine's daemon, ending ALL its sessions
+    /// End ALL sessions on this machine for good, and stop its daemon
     Shutdown,
     /// Run the daemon in the foreground (normally started automatically)
     Daemon,

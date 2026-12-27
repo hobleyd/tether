@@ -1,8 +1,9 @@
 //! One program on a pseudo-terminal, kept alive by the daemon.
 
 use crate::paths;
-use crate::proto::{NewSession, SessionId, SessionInfo};
+use crate::proto::{NewSession, SessionId, SessionInfo, random_id};
 use crate::screen::{Screen, Size, TermInfo, clean};
+use crate::store::{self, Running, Saved, Typed};
 use anyhow::{Context, Result, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::{HashMap, VecDeque};
@@ -16,6 +17,11 @@ use tokio::sync::watch;
 const LOG_LIMIT: usize = 8 * 1024 * 1024;
 /// Clients whose input position is remembered per session.
 const MAX_CLIENTS: usize = 64;
+/// How often a busy session's scrollback is written to disk.
+const SAVE_SCREEN_EVERY: Duration = Duration::from_secs(60);
+/// A shell that ended this recently may have been killed by the same shutdown
+/// that is about to stop the daemon, and should then be restored.
+const EXIT_SETTLES: Duration = Duration::from_secs(10);
 
 /// The tail of an endless byte stream, addressed by absolute offset.
 #[derive(Default)]
@@ -65,65 +71,140 @@ pub struct State {
     pub attached: u32,
     attention: bool,
     active: Instant,
-    master: Box<dyn MasterPty + Send>,
+    /// Absent if the program had ended before the daemon started.
+    master: Option<Box<dyn MasterPty + Send>>,
+    cwd: String,
+    running: Option<Running>,
+    exited_at: Option<Instant>,
+    /// Kept to describe the session on disk.
+    env: Vec<(String, String)>,
+    term: TermInfo,
+    on_disk: OnDisk,
+}
+
+/// What was last written, to write only changes.
+#[derive(Default)]
+struct OnDisk {
+    saved: Option<Saved>,
+    log_end: Option<u64>,
+    at: Option<Instant>,
 }
 
 pub struct Session {
     pub id: SessionId,
+    /// Different each time the session is restored.
+    pub instance: u64,
     command: String,
-    cwd: String,
     pid: Option<i32>,
     state: Mutex<State>,
     /// Bumped whenever attached clients may have something to do.
     changed: watch::Sender<()>,
     input: std::sync::mpsc::Sender<Vec<u8>>,
     backlog: Arc<AtomicUsize>,
+    log_start: u64,
 }
 
 impl Session {
     pub fn spawn(id: SessionId, name: String, req: NewSession) -> Result<Arc<Session>> {
-        let size = req.size.clamped();
-        let account = paths::account();
-        let cwd = expand_dir(&req.cwd, &account.home)?;
+        let cwd = expand_dir(&req.cwd, &paths::account().home)?;
         let command = req.command.trim().to_owned();
         if command.chars().any(char::is_control) {
             bail!("the command must be a single line");
         }
+        // Typed rather than run directly, so the session returns to a normal
+        // prompt when the command ends.
+        let typed = (!command.is_empty()).then(|| Typed { text: command.clone(), run: true });
+        let saved = Saved {
+            name,
+            command,
+            cwd,
+            size: req.size.clamped(),
+            env: req.env,
+            term: req.term.sanitized(),
+            exited: None,
+            running: None,
+            log_start: 0,
+        };
+        Session::start(id, saved, &[], typed)
+    }
 
-        let pty = native_pty_system().openpty(pty_size(size)).context("opening a terminal")?;
+    /// Bring back a session from before the daemon last stopped.
+    pub fn restore(id: SessionId, mut saved: Saved, history: &[u8]) -> Result<Arc<Session>> {
+        // Clients still hold offsets into the old output. Start far beyond them,
+        // so they are told to redraw instead of resuming in the wrong place.
+        saved.log_start = saved.log_start.wrapping_add(1 << 40);
+        let mut screen = history.to_vec();
+        if saved.exited.is_some() {
+            return Session::ended(id, saved, &screen);
+        }
+        screen.extend_from_slice(b"\x1b[0;2m-- restored after a restart --\x1b[0m\r\n");
+        if !std::path::Path::new(&saved.cwd).is_dir() {
+            saved.cwd = paths::account().home;
+        }
+        let typed = saved.running.take().and_then(|r| store::resume(&r));
+        Session::start(id, saved, &screen, typed)
+    }
+
+    fn new(
+        id: SessionId,
+        saved: Saved,
+        screen: &[u8],
+        pid: Option<i32>,
+        master: Option<Box<dyn MasterPty + Send>>,
+    ) -> (Arc<Session>, std::sync::mpsc::Receiver<Vec<u8>>) {
+        let mut s = Screen::new(saved.size, true);
+        s.set_info(saved.term.clone());
+        s.process(screen, &mut vec![]);
+        s.take_attention();
+        let (input, input_rx) = std::sync::mpsc::channel();
+        let session = Session {
+            id,
+            instance: random_id(),
+            command: saved.command,
+            pid,
+            state: Mutex::new(State {
+                name: saved.name,
+                screen: s,
+                log: Log { start: saved.log_start, ..Log::default() },
+                exited: saved.exited,
+                clients: HashMap::new(),
+                attached: 0,
+                attention: false,
+                active: Instant::now(),
+                master,
+                cwd: saved.cwd,
+                running: None,
+                exited_at: None,
+                env: saved.env,
+                term: saved.term,
+                on_disk: OnDisk::default(),
+            }),
+            changed: watch::Sender::new(()),
+            input,
+            backlog: Arc::default(),
+            log_start: saved.log_start,
+        };
+        (Arc::new(session), input_rx)
+    }
+
+    /// A session whose program is gone, kept until somebody has seen the output.
+    fn ended(id: SessionId, saved: Saved, screen: &[u8]) -> Result<Arc<Session>> {
+        Ok(Session::new(id, saved, screen, None, None).0)
+    }
+
+    fn start(id: SessionId, saved: Saved, screen: &[u8], typed: Option<Typed>) -> Result<Arc<Session>> {
+        let account = paths::account();
+        let pty = native_pty_system().openpty(pty_size(saved.size)).context("opening a terminal")?;
         let mut cmd = CommandBuilder::new(&account.shell);
         cmd.arg("-l");
-        cmd.cwd(&cwd);
-        set_env(&mut cmd, &account, &name, id, &req.env);
+        cmd.cwd(&saved.cwd);
+        set_env(&mut cmd, &account, &saved.name, id, &saved.env);
         let mut child = pty.slave.spawn_command(cmd).context("starting the shell")?;
         drop(pty.slave);
         let pid = child.process_id().map(|p| p as i32);
         let mut reader = pty.master.try_clone_reader()?;
         let mut writer = pty.master.take_writer()?;
-
-        let mut screen = Screen::new(size, true);
-        screen.set_info(req.term);
-        let (input, input_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-        let session = Arc::new(Session {
-            id,
-            command: command.clone(),
-            cwd,
-            pid,
-            state: Mutex::new(State {
-                name,
-                screen,
-                log: Log::default(),
-                exited: None,
-                clients: HashMap::new(),
-                attached: 0,
-                attention: false,
-                active: Instant::now(),
-                master: pty.master,
-            }),
-            changed: watch::Sender::new(()),
-            input,
-            backlog: Arc::default(),
-        });
+        let (session, input_rx) = Session::new(id, saved, screen, pid, Some(pty.master));
 
         let backlog = session.backlog.clone();
         std::thread::spawn(move || {
@@ -157,16 +238,94 @@ impl Session {
             // Collect final output, but do not wait for background processes
             // that still hold the terminal open.
             let _ = at_eof.recv_timeout(Duration::from_millis(500));
-            s.lock().exited = Some(code);
+            let mut st = s.lock();
+            st.exited = Some(code);
+            st.exited_at = Some(Instant::now());
+            drop(st);
             s.notify();
         });
 
-        // Typed rather than run directly, so the session returns to a normal
-        // prompt when the command ends.
-        if !command.is_empty() {
-            session.write(format!("{command}\r").into_bytes());
+        if let Some(t) = typed {
+            let s = session.clone();
+            std::thread::spawn(move || s.type_at_prompt(t));
         }
         Ok(session)
+    }
+
+    /// Type once the shell looks ready, i.e. it has printed something and gone
+    /// quiet. Earlier, the text would be echoed twice or lost.
+    fn type_at_prompt(&self, t: Typed) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+            let st = self.lock();
+            if st.log.end() > self.log_start && st.active.elapsed() > Duration::from_millis(300) {
+                break;
+            }
+        }
+        self.write(format!("{}{}", t.text, if t.run { "\r" } else { "" }).into_bytes());
+    }
+
+    /// Note what is running now, for the next restart.
+    pub fn observe(&self) {
+        let st = self.lock();
+        let (Some(pid), Some(master), None) = (self.pid, &st.master, st.exited) else { return };
+        let foreground = master.process_group_leader();
+        drop(st);
+        let (cwd, running) = store::observe(pid, foreground);
+        let mut st = self.lock();
+        // It may have ended meanwhile; then keep what was seen before.
+        if st.exited.is_some() {
+            return;
+        }
+        if let Some(cwd) = cwd.and_then(|c| c.into_os_string().into_string().ok()) {
+            st.cwd = cwd;
+        }
+        st.running = running;
+    }
+
+    /// Write changes to disk. `last`: the daemon is about to stop.
+    pub fn save(&self, last: bool) -> Result<()> {
+        let mut st = self.lock();
+        let settled = st.exited_at.is_none_or(|t| t.elapsed() > EXIT_SETTLES);
+        if !settled && !last {
+            return Ok(());
+        }
+        let now = Saved {
+            name: st.name.clone(),
+            command: self.command.clone(),
+            cwd: st.cwd.clone(),
+            size: st.screen.size(),
+            env: st.env.clone(),
+            term: st.term.clone(),
+            exited: st.exited.filter(|_| settled),
+            running: st.running.clone(),
+            log_start: self.log_start,
+        };
+        let new_state = st.on_disk.saved.as_ref() != Some(&now);
+        let log_end = st.log.end();
+        let due = last
+            || (new_state && now.exited.is_some())
+            || st.on_disk.at.is_none_or(|t| t.elapsed() > SAVE_SCREEN_EVERY);
+        let new_output = log_end > st.on_disk.log_end.unwrap_or(self.log_start);
+        let screen = (due && new_output).then(|| st.screen.history());
+        drop(st);
+
+        if let Some(data) = screen {
+            store::save_screen(self.id, &data)?;
+            let mut st = self.lock();
+            st.on_disk.log_end = Some(log_end);
+            st.on_disk.at = Some(Instant::now());
+        }
+        if new_state {
+            store::save(self.id, &now)?;
+            self.lock().on_disk.saved = Some(now);
+        }
+        Ok(())
+    }
+
+    pub fn alive(&self) -> bool {
+        self.lock().exited.is_none()
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
@@ -214,7 +373,7 @@ impl Session {
         if self.lock().exited.is_some() {
             return;
         }
-        let foreground = self.lock().master.process_group_leader();
+        let foreground = self.lock().master.as_ref().and_then(|m| m.process_group_leader());
         // SAFETY: plain signal delivery; the child is unreaped, so its pid is ours.
         unsafe {
             if let Some(fg) = foreground.filter(|&fg| fg > 1 && fg != pid) {
@@ -239,7 +398,7 @@ impl Session {
             name: st.name.clone(),
             title: st.screen.title().to_owned(),
             command: self.command.clone(),
-            cwd: self.cwd.clone(),
+            cwd: st.cwd.clone(),
             idle_secs: st.active.elapsed().as_secs(),
             attached: st.attached,
             attention: st.attention,
@@ -253,12 +412,15 @@ impl State {
         let size = size.clamped();
         if size != self.screen.size() {
             self.screen.resize(size);
-            let _ = self.master.resize(pty_size(size));
+            if let Some(m) = &self.master {
+                let _ = m.resize(pty_size(size));
+            }
         }
     }
 
     pub fn seen(&mut self, term: TermInfo) {
         self.attention = false;
+        self.term = term.clone().sanitized();
         self.screen.set_info(term);
     }
 

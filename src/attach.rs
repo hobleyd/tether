@@ -54,6 +54,10 @@ struct Session<'a> {
     ever_attached: bool,
     /// The program had finished before we (re)connected.
     already_ended: bool,
+    /// Which incarnation of the session our input was meant for.
+    instance: Option<u64>,
+    /// To show once the screen has been redrawn.
+    notice: Option<&'static str>,
     last_heard: Instant,
     lost_at: Option<Instant>,
     failures: u32,
@@ -98,6 +102,8 @@ pub async fn run(
         attached: false,
         ever_attached: false,
         already_ended: false,
+        instance: None,
+        notice: None,
         last_heard: now,
         lost_at: None,
         failures: 0,
@@ -269,6 +275,14 @@ impl Session<'_> {
     /// Handle one message. False means the stream is inconsistent.
     fn received(&mut self, m: Reply) -> Result<bool> {
         match m {
+            Reply::Instance(new) => {
+                // Restored after a restart. What was typed for the old programs
+                // must not reach the new ones, least of all a shell.
+                if self.instance.replace(new).is_some_and(|old| old != new) && !self.pending.is_empty() {
+                    self.pending.clear();
+                    self.notice = Some("the server restarted; what you typed meanwhile was not sent");
+                }
+            }
             Reply::Attached { name, input_offset, ended } => {
                 let Some(known) = input_offset.checked_sub(self.base) else { return Ok(false) };
                 if known > self.pending.len() as u64 {
@@ -310,6 +324,9 @@ impl Session<'_> {
                     self.show(&data)?;
                     self.offset = Some(offset);
                     self.acked = offset;
+                    if let Some(n) = self.notice.take() {
+                        self.open_bar(Bar::Message(n.into()))?;
+                    }
                 }
             }
             Reply::Output { offset, data } => {

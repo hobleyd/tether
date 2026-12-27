@@ -2,7 +2,8 @@
 
 Persistent terminal sessions on this machine and others, in one list. Sessions
 keep running when you disconnect, and a dropped network heals by itself without
-losing output or keystrokes. Built with Claude Code sessions in mind.
+losing output or keystrokes. After a reboot they are restored, Claude Code
+conversations included.
 
 ## Install
 
@@ -71,6 +72,28 @@ your terminal ─ tether ═ ssh ═ tether proxy ─ unix socket ─ tether dae
 - Your terminal gets the program's output directly, so native scrollback,
   mouse, clipboard writes, images and keyboard protocols work.
 
+## After a reboot
+
+Programs cannot outlive a reboot, but sessions are saved and come back when the
+daemon next starts, with their name, scrollback and directory. In each one:
+
+- **Claude Code** is started again in the same conversation (`claude --resume`),
+  with its model and permission options. A turn that was interrupted is not continued.
+- **Any other program** that was running has its command typed at the prompt but
+  not run, since running it twice might do harm. Press Enter to start it.
+- **What you typed** while the server was away is not sent, as it was meant for
+  the old programs.
+
+An orderly shutdown saves everything. After a crash or power cut, up to the last
+minute of scrollback is missing. Full-screen programs' contents, shell variables
+and background jobs are not restored.
+
+The daemon starts when a client first connects. To start it at boot on Linux,
+run `tether daemon` as a systemd user service with `KillMode=mixed` (so that it
+can save before its programs are stopped) and `loginctl enable-linger`.
+
+`tether kill` and `tether shutdown` forget sessions for good.
+
 ## Security
 
 - All network traffic goes through your system's `ssh`, with your keys,
@@ -78,6 +101,9 @@ your terminal ─ tether ═ ssh ═ tether proxy ─ unix socket ─ tether dae
   cryptography of its own.
 - The daemon listens on a Unix socket in a directory only you can open
   (`~/.local/state/tether`), and checks the user of each connection.
+- Sessions, including their scrollback, are saved unencrypted in that directory,
+  readable only by you. Set `save_sessions = false` on the server to keep them in
+  memory only; this deletes what was saved when the daemon next starts.
 - Programs in a session can set your clipboard but not read it.
 - As with plain ssh, a server you attach to controls what your terminal shows.
 
@@ -90,6 +116,9 @@ your terminal ─ tether ═ ssh ═ tether proxy ─ unix socket ─ tether dae
 # session's history. Set to false to keep what was there.
 clear_scrollback = true
 
+# Read by the daemon on this machine: restore sessions after a reboot.
+save_sessions = true
+
 [[server]]
 name = "devbox"
 ssh = "me@devbox.example.com"       # or a Host alias
@@ -100,9 +129,8 @@ ssh_args = ["-i", "~/.ssh/devbox"]  # optional
 
 ## Limits
 
-- Sessions live in the daemon's memory. They end if the server reboots, or the
-  daemon stops (`tether shutdown`). Installing a new version does not affect a
-  running daemon.
+- Installing a new version does not affect a running daemon. Restarting the
+  daemon restores sessions as a reboot does; `tether shutdown` ends them.
 - Reconnecting needs an SSH key that works without prompts (ssh-agent is fine).
 - A shared ssh `ControlMaster` is deliberately not used.
 - When several clients attach to one session, it takes the size of the one last used.
@@ -120,3 +148,7 @@ data flows. `TETHER_STATE_DIR` and `TETHER_CONFIG` override the default location
 
 To release, bump `version` in `Cargo.toml` and push to `main`. GitHub Actions tests
 and builds every push, and publishes each version once.
+
+## License
+
+[GPL-3.0](LICENSE)

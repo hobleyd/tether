@@ -74,7 +74,7 @@ jobs:
             cp "${bins[0]}" "dist/$dir/tether"
             strip "dist/$dir/tether"
           fi
-          cp README.md "dist/$dir/"
+          cp README.md LICENSE "dist/$dir/"
           "dist/$dir/tether" --version
           COPYFILE_DISABLE=1 tar -czf "dist/$dir.tar.gz" -C dist "$dir"
 
