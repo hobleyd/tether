@@ -11,7 +11,7 @@
 
 use crate::tokenizer::{Token, Tokenizer};
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::{Cursor, Dimensions, Grid};
+use alacritty_terminal::grid::{Cursor, Dimensions, Grid, Scroll};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -117,6 +117,7 @@ struct Inner {
     info: TermInfo,
     title: String,
     attention: bool,
+    clipboard: Option<String>,
     keep_titles: bool,
 }
 
@@ -138,6 +139,7 @@ impl Screen {
                 info: TermInfo::default(),
                 title: String::new(),
                 attention: false,
+                clipboard: None,
                 keep_titles,
             },
         }
@@ -167,9 +169,25 @@ impl Screen {
     pub fn title(&self) -> &str {
         &self.inner.title
     }
+    /// The cells, for clients that draw the screen themselves.
+    pub fn grid(&self) -> &Grid<Cell> {
+        self.inner.term.grid()
+    }
+    pub fn mode(&self) -> TermMode {
+        *self.inner.term.mode()
+    }
+    /// Move the view into the scrollback (positive) or back towards the end.
+    pub fn scroll(&mut self, scroll: Scroll) {
+        self.inner.term.scroll_display(scroll);
+    }
     /// Replies the program is owed on its input.
     pub fn take_replies(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.inner.replies)
+    }
+    /// Text a program copied to the clipboard since the last call. The daemon
+    /// (`keep_titles`) only forwards it.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.inner.clipboard.take()
     }
     /// Whether a bell or notification fired since the last call.
     pub fn take_attention(&mut self) -> bool {
@@ -454,6 +472,7 @@ impl Inner {
                     }
                     // Reading the user's clipboard is never allowed; writing is.
                     b"52" if arg.ends_with(b"?") => return,
+                    b"52" if !self.keep_titles => self.clipboard = decode_clipboard(arg),
                     b"9" if !arg.starts_with(b"4;") => self.attention = true,
                     b"777" => self.attention = true,
                     b"99" => {
@@ -726,6 +745,31 @@ fn colour(c: Color, base: usize, s: &mut Vec<u8>) {
     };
 }
 
+/// The text in an OSC 52 argument: `<clipboards>;<base64>`.
+fn decode_clipboard(arg: &[u8]) -> Option<String> {
+    let data = arg.splitn(2, |&b| b == b';').nth(1)?;
+    let mut out = vec![];
+    let (mut bits, mut have) = (0u32, 0);
+    for &b in data {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        bits = bits << 6 | v as u32;
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+        }
+    }
+    String::from_utf8(out).ok().filter(|s| !s.is_empty())
+}
+
 /// Make untrusted text safe to show on one line.
 pub fn clean(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect()
@@ -830,6 +874,15 @@ mod tests {
             let (a, b) = (&real.inner.term.grid().cursor, &seen.inner.term.grid().cursor);
             assert_eq!((a.point, a.input_needs_wrap), (b.point, b.input_needs_wrap));
         }
+    }
+
+    #[test]
+    fn programs_can_copy_but_not_read() {
+        let mut s = Screen::new(Size { cols: 20, rows: 5 }, false);
+        s.process("\x1b]52;c;aMOpbGxv\x07\x1b]52;c;?\x07".as_bytes(), &mut vec![]);
+        assert_eq!(s.take_clipboard().as_deref(), Some("h\u{e9}llo"));
+        assert_eq!(s.take_clipboard(), None);
+        assert!(s.take_replies().is_empty());
     }
 
     #[test]

@@ -198,6 +198,52 @@ async fn read_frame<T: DeserializeOwned>(r: &mut (impl AsyncRead + Unpin)) -> Re
     Ok(postcard::from_bytes(&body)?)
 }
 
+pub enum Greeting {
+    Ready {
+        host: String,
+    },
+    /// The daemon speaks only this version: connect again and offer it.
+    Older(u32),
+}
+
+/// Greet the daemon, offering to speak `version`.
+pub async fn greet(link: &mut Link<Request, Reply>, version: u32) -> Result<Greeting> {
+    link.tx.send(Request::Hello { version })?;
+    match link.rx.recv().await {
+        Some(Reply::Hello { version: v, host }) if v == version => Ok(Greeting::Ready { host }),
+        Some(Reply::Hello { version: v, .. }) if (MIN_VERSION..version).contains(&v) => {
+            Ok(Greeting::Older(v))
+        }
+        Some(Reply::Hello { version: v, .. }) => bail!(
+            "protocol mismatch (daemon {v}, client {VERSION}): install the same tether \
+             on both, then restart the daemon there"
+        ),
+        _ => bail!("connection closed during the handshake"),
+    }
+}
+
+/// The command that runs `tether <subcommand>` on a server, for any login shell.
+pub fn remote_command(tether: Option<&str>, subcommand: &str) -> String {
+    let bin = tether.unwrap_or("tether");
+    // Non-interactive shells often miss the directories tether is installed in.
+    format!(
+        "exec sh -c 'PATH=\"$PATH:$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin\"; \
+         exec {bin} {subcommand}'"
+    )
+}
+
+/// Discard anything a login script prints before the proxy starts.
+pub async fn skip_to_magic(r: &mut (impl AsyncRead + Unpin)) -> Result<()> {
+    let mut seen = Vec::new();
+    while !seen.ends_with(MAGIC) {
+        if seen.len() > 64 * 1024 {
+            bail!("unexpected output");
+        }
+        seen.push(r.read_u8().await?);
+    }
+    Ok(())
+}
+
 pub fn random_id() -> u64 {
     getrandom::u64().expect("system random number generator")
 }

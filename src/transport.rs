@@ -11,7 +11,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
 #[derive(Clone, Debug)]
@@ -54,18 +54,10 @@ impl Target {
         let mut version = VERSION;
         loop {
             let (mut link, ssh) = self.open().await?;
-            link.tx.send(Request::Hello { version })?;
-            match link.rx.recv().await {
-                Some(Reply::Hello { version: v, host }) if v == version => {
-                    return Ok(Conn { link, host, _ssh: ssh });
-                }
+            match greet(&mut link, version).await? {
+                Greeting::Ready { host } => return Ok(Conn { link, host, _ssh: ssh }),
                 // An older daemon hangs up on newer clients, so call again.
-                Some(Reply::Hello { version: v, .. }) if (MIN_VERSION..version).contains(&v) => version = v,
-                Some(Reply::Hello { version: v, .. }) => bail!(
-                    "protocol mismatch (daemon {v}, client {VERSION}): install the same tether \
-                     on both, then restart the daemon there"
-                ),
-                _ => bail!("connection closed during the handshake"),
+                Greeting::Older(v) => version = v,
             }
         }
     }
@@ -118,12 +110,7 @@ fn ssh_args(server: &Server, interactive: bool, subcommand: &str) -> Vec<String>
     a.extend(server.ssh_args.iter().cloned());
     a.push("--".into());
     a.push(server.ssh.clone());
-    // Non-interactive shells often miss the directories tether is installed in.
-    let bin = server.remote_path.as_deref().unwrap_or("tether");
-    a.push(format!(
-        "exec sh -c 'PATH=\"$PATH:$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin\"; \
-         exec {bin} {subcommand}'"
-    ));
+    a.push(remote_command(server.remote_path.as_deref(), subcommand));
     a
 }
 
@@ -163,18 +150,6 @@ async fn connect_ssh(program: &str, server: &Server) -> Result<(Link<Request, Re
     }
     let msg = last.lock().unwrap().clone();
     bail!("{}", if msg.is_empty() { "ssh connection failed".into() } else { msg });
-}
-
-/// Discard anything a login script prints before the proxy starts.
-async fn skip_to_magic(r: &mut (impl AsyncRead + Unpin)) -> Result<()> {
-    let mut seen = Vec::new();
-    while !seen.ends_with(MAGIC) {
-        if seen.len() > 64 * 1024 {
-            bail!("unexpected output");
-        }
-        seen.push(r.read_u8().await?);
-    }
-    Ok(())
 }
 
 /// Run ssh attached to the terminal so the user can accept a host key or see

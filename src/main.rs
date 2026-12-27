@@ -5,12 +5,9 @@ mod manager;
 mod paths;
 mod picker;
 mod process;
-mod proto;
-mod screen;
 mod session;
 mod store;
 mod term;
-mod tokenizer;
 mod transport;
 
 use anyhow::{Context, Result, bail};
@@ -21,6 +18,7 @@ use manager::Manager;
 use picker::{Action, Picker};
 use proto::*;
 use screen::{TermInfo, clean};
+use tether_core::{proto, screen};
 use transport::{Conn, Target};
 
 /// Persistent terminal sessions on this and other machines, over SSH.

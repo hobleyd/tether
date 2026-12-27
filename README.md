@@ -53,6 +53,39 @@ tether new devbox --name api -C ~/src/api --run claude
 tether attach devbox:api
 ```
 
+## iPhone
+
+`ios/` is an iPhone app for the same sessions. It needs nothing extra on the
+server. To install it from a Mac with Xcode, Rust and a paired iPhone:
+
+```bash
+rustup target add aarch64-apple-ios
+brew install xcodegen
+ios/tools/ios-device.sh          # or: ios/tools/ios-device.sh "<name or UDID>"
+```
+
+Tap `+` and enter `user@host`. The app shows the server's host key to accept, then
+offers to add the phone's own SSH key with a password (used once, not saved) or to
+copy it. Swipe a session left to rename or end it.
+
+The keyboard types exactly what you tap: no capitals, corrections, curly quotes or
+double-space full stops. Above it is a row of the keys iOS lacks:
+
+- Swipe the row for more. Claude Code sessions get `esc`, `⇧tab`, arrows, `⇧⏎` (new
+  line) and `^C` first; shells get `ctrl`, `tab` and arrows first.
+- `ctrl` and `alt` apply to the next key. Double-tap to lock them. Arrows repeat
+  when held.
+- The pencil opens a box for writing prose, with autocorrect and dictation. *Send*
+  presses Return, *Insert* does not.
+- The row stays when the keyboard is hidden. Shells open with the keyboard up,
+  Claude Code sessions with it down.
+
+In the terminal, tap to type, drag to scroll, pinch to change the text size, and
+hold then drag to copy.
+
+iOS suspends apps in the background, so the connection drops there and resumes
+at the same byte when you return. The app cannot notify you while it is suspended.
+
 ## How it works
 
 ```
@@ -98,7 +131,10 @@ can save before its programs are stopped) and `loginctl enable-linger`.
 
 - All network traffic goes through your system's `ssh`, with your keys,
   `known_hosts` and `~/.ssh/config`. tether adds no network listener and no
-  cryptography of its own.
+  cryptography of its own. (The iPhone app differs, see below.)
+- iOS has no `ssh` to use, so the iPhone app has its own client ([russh]). Its key is
+  made on the phone and kept in the keychain of that device only. Each server's host
+  key must be accepted once, and a changed one is refused.
 - The daemon listens on a Unix socket in a directory only you can open
   (`~/.local/state/tether`), and checks the user of each connection.
 - Sessions, including their scrollback, are saved unencrypted in that directory,
@@ -143,8 +179,11 @@ ssh_args = ["-i", "~/.ssh/devbox"]  # optional
 
 ## Development
 
-`cargo test` includes end-to-end tests that cut and freeze connections while
-data flows. `TETHER_STATE_DIR` and `TETHER_CONFIG` override the default locations.
+`cargo test --workspace` includes end-to-end tests that cut and freeze connections
+while data flows. The iPhone app's need `/usr/sbin/sshd`. `TETHER_STATE_DIR` and `TETHER_CONFIG` override the default locations.
+
+`core/` holds what both clients share. In the iPhone app, only `ios/src/ui` needs a
+Mac to run; the rest is tested on any system.
 
 To release, bump `version` in `Cargo.toml` and push to `main`. GitHub Actions tests
 and builds every push, and publishes each version once.
@@ -152,3 +191,5 @@ and builds every push, and publishes each version once.
 ## License
 
 [GPL-3.0](LICENSE)
+
+[russh]: https://github.com/warp-tech/russh
