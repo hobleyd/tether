@@ -37,7 +37,9 @@ jobs:
             platform: linux-x86_64
             targets: x86_64-unknown-linux-gnu
           - name: Mac client
-            runner: macos-latest
+            # Intel: it builds both architectures anyway, and GitHub's arm64 Macs
+            # are often out of capacity.
+            runner: macos-15-intel
             platform: macos-universal
             targets: aarch64-apple-darwin x86_64-apple-darwin
     steps:
