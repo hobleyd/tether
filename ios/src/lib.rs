@@ -2,6 +2,8 @@
 
 pub mod hosts;
 pub mod keys;
+#[cfg(target_os = "ios")]
+mod nearby;
 pub mod servers;
 pub mod ssh;
 #[cfg(target_os = "ios")]

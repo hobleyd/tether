@@ -29,6 +29,7 @@ struct Daemon {
     disk: Mutex<bool>,
     save_now: Notify,
     stopping: AtomicBool,
+    broadcast: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 /// How often to look for changes worth saving.
@@ -60,6 +61,7 @@ pub async fn run() -> Result<()> {
 
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
+    *daemon.broadcast.lock().unwrap() = Some(tokio::spawn(tether::nearby::broadcast()).abort_handle());
     let d = daemon.clone();
     tokio::spawn(async move {
         loop {
@@ -90,6 +92,7 @@ pub async fn run() -> Result<()> {
         }
     }
     let _ = std::fs::remove_file(&socket);
+    daemon.stop_broadcast();
     daemon.stop().await;
     Ok(())
 }
@@ -106,6 +109,12 @@ fn raise_file_limit() {
 }
 
 impl Daemon {
+    fn stop_broadcast(&self) {
+        if let Some(b) = self.broadcast.lock().unwrap().take() {
+            b.abort();
+        }
+    }
+
     /// Bring back the sessions of the previous daemon.
     fn restore(&self) {
         let keep = match Config::load() {
@@ -214,6 +223,7 @@ impl Daemon {
             let reply = self.handle(req).unwrap_or_else(|e| Reply::Error(format!("{e:#}")));
             conn.tx.send(reply)?;
             if shutdown {
+                self.stop_broadcast();
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let _ = std::fs::remove_file(paths::socket()?);
                 std::process::exit(0);

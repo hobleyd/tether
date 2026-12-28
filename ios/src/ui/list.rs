@@ -5,6 +5,7 @@ use super::widgets::*;
 use super::{after, app, list_changed};
 use crate::hosts::{Host, Status};
 use crate::keys::is_claude;
+use crate::nearby::{Browser, Nearby};
 use crate::servers::Server;
 use crate::{ssh, term_info};
 use anyhow::Result;
@@ -33,10 +34,13 @@ enum RowKind {
     Session(u64),
     New,
     Status(Status),
+    /// On the local network, and not added yet.
+    Found(Nearby),
 }
 
 #[derive(Clone, PartialEq)]
 struct Section {
+    /// Empty for the servers found on the local network.
     server: String,
     rows: Vec<Row>,
 }
@@ -46,6 +50,8 @@ pub struct Ivars {
     hosts: RefCell<Vec<Host>>,
     shown: RefCell<Vec<Section>>,
     visible: Cell<bool>,
+    /// While the list can be seen.
+    browser: RefCell<Option<Browser>>,
 }
 
 define_class!(
@@ -142,6 +148,10 @@ define_class!(
                     }
                 }
                 RowKind::New => self.new_session(&server),
+                RowKind::Found(n) => {
+                    let port = if n.port == 22 { String::new() } else { format!(":{}", n.port) };
+                    self.ask_for_server([n.address() + &port, n.name, String::new()], "");
+                }
                 RowKind::Status(Status::Untrusted { key, fingerprint }) => self.trust(&server, key, &fingerprint),
                 RowKind::Status(Status::Refused) => self.set_up_key(&server),
                 RowKind::Status(_) => self.with_host(&server, |h| h.refresh()),
@@ -202,6 +212,12 @@ impl ListController {
     fn make_header(&self, section: usize) -> Option<Retained<UIView>> {
         let name = self.ivars().shown.borrow().get(section)?.server.clone();
         let mtm = self.mtm();
+        if name.is_empty() {
+            let l = UILabel::new(mtm);
+            l.setText(Some(&ns("On this network")));
+            text_color(&l, &UIColor::secondaryLabelColor());
+            return Some(l.into_super());
+        }
         let b = UIButton::buttonWithType(UIButtonType::System, mtm);
         b.setTitle_forState(Some(&ns(&format!("{name}  ⋯"))), UIControlState::Normal);
         b.setContentHorizontalAlignment(UIControlContentHorizontalAlignment::Leading);
@@ -267,6 +283,10 @@ impl ListController {
     pub fn set_active(&self, on: bool) {
         let on = on && self.ivars().visible.get();
         self.ivars().hosts.borrow().iter().for_each(|h| h.set_active(on));
+        let mut browser = self.ivars().browser.borrow_mut();
+        if browser.is_some() != on {
+            *browser = on.then(|| Browser::start(list_changed()));
+        }
     }
 
     fn with_host(&self, name: &str, f: impl FnOnce(&Host)) {
@@ -287,8 +307,23 @@ impl ListController {
         Some((s.server.clone(), s.rows.get(at.row() as usize)?.clone()))
     }
 
+    /// Servers on the local network that could be added.
+    fn found(&self) -> Option<Section> {
+        let mut all = self.ivars().browser.borrow().as_ref()?.all();
+        let hosts = self.ivars().hosts.borrow();
+        all.retain(|n| !hosts.iter().any(|h| h.server.host.eq_ignore_ascii_case(&n.host)));
+        let row = |n: Nearby| Row {
+            title: n.name.clone(),
+            detail: format!("Tap to add, as {}", n.user),
+            tint: Some((0x6c, 0xae, 0xf5)),
+            kind: RowKind::Found(n),
+        };
+        (!all.is_empty()).then(|| Section { server: String::new(), rows: all.into_iter().map(row).collect() })
+    }
+
     pub fn refresh(&self) {
-        let new: Vec<Section> = self.ivars().hosts.borrow().iter().map(section).collect();
+        let mut new: Vec<Section> = self.ivars().hosts.borrow().iter().map(section).collect();
+        new.extend(self.found());
         if *self.ivars().shown.borrow() == new && !new.is_empty() {
             return;
         }
@@ -298,7 +333,10 @@ impl ListController {
         table.reloadData();
         let hint = empty.then(|| {
             let l = UILabel::new(self.mtm());
-            l.setText(Some(&ns("Tap + to add a server that has tether installed.")));
+            l.setText(Some(&ns(
+                "Tap + to add a server that has tether installed. Those on this network appear here by \
+                 themselves after “tether broadcast on” is run there.",
+            )));
             l.setTextAlignment(objc2_ui_kit::NSTextAlignment::Center);
             text_color(&l, &UIColor::secondaryLabelColor());
             l.setNumberOfLines(0);

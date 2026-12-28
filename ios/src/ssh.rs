@@ -94,9 +94,12 @@ async fn dial(server: &Server) -> Result<Handle<Checker>> {
     let seen = Arc::new(Mutex::new(None));
     let checker = Checker { expected: server.host_key.clone(), seen: seen.clone() };
     let address = (server.host.as_str(), server.port);
+    // The name of one found on the local network means nothing to anyone.
+    let found = tether_core::nearby::is_nearby(&server.host);
+    let shown = if found { &server.name } else { &server.host };
     let result =
         tokio::time::timeout(Duration::from_secs(12), client::connect(Arc::new(config), address, checker));
-    let result = result.await.map_err(|_| anyhow!("{} did not answer", server.host))?;
+    let result = result.await.map_err(|_| anyhow!("{shown} did not answer"))?;
     let seen = seen.lock().unwrap().take();
     match (result, seen) {
         (Ok(h), _) => Ok(h),
@@ -105,12 +108,11 @@ async fn dial(server: &Server) -> Result<Handle<Checker>> {
             Err(NewHostKey { key: bare(&key), fingerprint }.into())
         }
         (Err(_), Some(key)) if server.host_key != Some(bare(&key)) => bail!(
-            "the host key of {} has changed, so this may be another machine. If you expected that, \
+            "the host key of {shown} has changed, so this may be another machine. If you expected that, \
              remove the server and add it again. New key: {}",
-            server.host,
             key.fingerprint(HashAlg::Sha256)
         ),
-        (Err(e), _) => Err(e).with_context(|| format!("connecting to {}", server.host)),
+        (Err(e), _) => Err(e).with_context(|| format!("connecting to {shown}")),
     }
 }
 

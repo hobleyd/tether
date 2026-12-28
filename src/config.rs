@@ -19,6 +19,13 @@ pub struct Config {
     /// after a reboot. This includes their scrollback.
     #[serde(default = "yes")]
     pub save_sessions: bool,
+    /// Read by this machine's daemon: announce it on the local network, so
+    /// that clients find it without a DNS entry or fixed address.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub broadcast: bool,
+    /// Where this machine's SSH server listens, to announce.
+    #[serde(default = "ssh_port", skip_serializing_if = "is_ssh_port")]
+    pub broadcast_port: u16,
     /// SSH client to run.
     #[serde(default = "ssh")]
     pub ssh: String,
@@ -45,6 +52,16 @@ pub struct Server {
 fn yes() -> bool {
     true
 }
+// Left out of the file unless set, as older versions refuse what they don't know.
+fn is_no(b: &bool) -> bool {
+    !b
+}
+fn ssh_port() -> u16 {
+    22
+}
+fn is_ssh_port(p: &u16) -> bool {
+    *p == ssh_port()
+}
 fn ssh() -> String {
     "ssh".into()
 }
@@ -52,9 +69,16 @@ fn ssh() -> String {
 impl Server {
     /// From what the user typed. Without a name it gets the host's.
     pub fn typed(name: &str, ssh: &str, port: Option<u16>) -> Server {
-        let host = ssh.rsplit('@').next().unwrap_or(ssh);
-        let name = if name.is_empty() { host } else { name };
-        Server { name: name.into(), ssh: ssh.into(), port, remote_path: None, ssh_args: vec![] }
+        let mut s = Server { name: name.into(), ssh: ssh.into(), port, remote_path: None, ssh_args: vec![] };
+        if name.is_empty() {
+            s.name = s.host().into();
+        }
+        s
+    }
+
+    /// The host in `ssh`, which may be an alias.
+    pub fn host(&self) -> &str {
+        self.ssh.rsplit('@').next().unwrap_or(&self.ssh)
     }
 
     pub fn check(&self) -> Result<()> {
@@ -113,6 +137,12 @@ impl Config {
         Ok(())
     }
 
+    pub fn set_broadcast(&mut self, on: bool, port: Option<u16>) -> Result<()> {
+        self.broadcast = on;
+        self.broadcast_port = port.unwrap_or(self.broadcast_port);
+        self.save()
+    }
+
     pub fn add(&mut self, s: Server) -> Result<()> {
         s.check()?;
         if self.servers.iter().any(|o| o.name == s.name) {
@@ -150,5 +180,15 @@ mod tests {
         assert!(s("a", "host", Some("x; rm -rf ~")).check().is_err());
         assert!(s("local", "host", None).check().is_err());
         assert!(s("a:b", "host", None).check().is_err());
+    }
+
+    #[test]
+    fn older_versions_can_read_the_file_until_broadcasting_is_used() {
+        let mut c: Config = toml::from_str("").unwrap();
+        assert!(!c.broadcast && c.broadcast_port == 22);
+        assert!(!toml::to_string(&c).unwrap().contains("broadcast"));
+        (c.broadcast, c.broadcast_port) = (true, 2222);
+        let c: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        assert!(c.broadcast && c.broadcast_port == 2222);
     }
 }

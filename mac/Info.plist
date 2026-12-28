@@ -30,8 +30,12 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>GPL-3.0</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_tether._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Tether connects over SSH to the servers you add, which may be on your local network.</string>
+	<string>Tether finds servers on your local network and connects to them over SSH.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

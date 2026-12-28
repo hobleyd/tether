@@ -4,6 +4,7 @@
 
 pub mod client;
 pub mod keys;
+pub mod nearby;
 pub mod proto;
 pub mod render;
 pub mod screen;

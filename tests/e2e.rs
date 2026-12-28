@@ -462,3 +462,22 @@ fn names_are_unique_and_errors_are_reported() {
     assert!(!w.run(&["attach", "nope"]).status.success());
     assert!(!w.run(&["new", "-d", "-C", "/no/such/dir"]).status.success());
 }
+
+/// Run with `cargo test -- --ignored`. It needs a network that carries
+/// multicast, and tells it about this machine for a few seconds.
+#[test]
+#[ignore = "announces on the local network"]
+fn a_server_is_found_on_the_local_network() {
+    let (server, client) = (World::new(), World::new());
+    assert!(server.ok(&["broadcast"]).contains("does not announce"));
+    // A daemon that is already running notices.
+    server.ok(&["new", "local", "--name", "one", "--detached"]);
+    let told = server.ok(&["broadcast", "on", "--port", "2222"]);
+    let host = told.split('@').nth(1).unwrap().split(',').next().unwrap().to_owned();
+    let found = client.ok(&["nearby"]);
+    assert!(found.contains(&format!("@{host} --port 2222")), "{found}");
+    server.ok(&["broadcast", "off"]);
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(!client.ok(&["nearby"]).contains(&host));
+    server.ok(&["shutdown"]);
+}

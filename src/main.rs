@@ -11,11 +11,13 @@ use attach::Outcome;
 use clap::{Parser, Subcommand};
 use config::{Config, LOCAL, Server};
 use manager::Manager;
+use nearby::Browser;
 use picker::{Action, Picker};
 use proto::*;
 use screen::{TermInfo, clean};
 use std::sync::Arc;
-use tether::{config, manager, paths, transport};
+use std::time::{Duration, Instant};
+use tether::{config, manager, nearby, paths, transport};
 use tether_core::{proto, screen};
 use transport::Target;
 
@@ -72,6 +74,21 @@ enum Cmd {
     },
     /// Remove a server from the list; its sessions keep running
     Remove { name: String },
+    /// List servers that announce themselves on the local network
+    Nearby,
+    /// Announce this machine on the local network, so clients need no DNS
+    /// entry or fixed address for it
+    ///
+    /// Anyone on the network can then see its name, your user name and its SSH
+    /// port. Logging in still takes SSH, as before.
+    Broadcast {
+        /// Without this, say whether it is on
+        #[arg(value_enum)]
+        switch: Option<Switch>,
+        /// Where this machine's SSH server listens, if not on 22
+        #[arg(short, long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+    },
     /// End ALL sessions on this machine for good, and stop its daemon
     Shutdown,
     /// Run the daemon in the foreground (normally started automatically)
@@ -79,6 +96,12 @@ enum Cmd {
     /// Connect stdin/stdout to the daemon (run over SSH by clients)
     #[command(hide = true)]
     Proxy,
+}
+
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+enum Switch {
+    On,
+    Off,
 }
 
 #[tokio::main]
@@ -173,10 +196,68 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Remove { name } => config.remove(&name)?,
+        Cmd::Nearby => {
+            let browser = Browser::start(Arc::new(|| {}))?;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let found = browser.new_ones([]);
+            if found.is_empty() {
+                eprintln!("No other server on this network announces itself.");
+                eprintln!("Run `tether broadcast on` on a server to have it do so.");
+            }
+            for n in found {
+                let have = config.servers.iter().find(|s| s.host() == n.host);
+                let port = if n.port == 22 { String::new() } else { format!(" --port {}", n.port) };
+                match have {
+                    Some(s) => println!("{}\tadded as {}", n.name, s.name),
+                    None => println!("{}\ttether add {} {}{port}", n.name, quoted(&n.name), n.address()),
+                }
+            }
+        }
+        Cmd::Broadcast { switch, port } => {
+            if switch.is_some() || port.is_some() {
+                let on = switch.map_or(config.broadcast, |s| s == Switch::On);
+                config.set_broadcast(on, port)?;
+            }
+            if !config.broadcast {
+                println!("This machine does not announce itself.");
+                return Ok(());
+            }
+            confirm_broadcast().await?;
+        }
         Cmd::Shutdown => expect_ok(Target::Local.connect().await?.call(Request::Shutdown).await?)?,
         Cmd::Daemon | Cmd::Proxy => unreachable!(),
     }
     Ok(())
+}
+
+/// For pasting into a shell. Names come from the network.
+fn quoted(s: &str) -> String {
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !s.starts_with('-') {
+        s.to_owned()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Start the daemon if needed, and listen for its announcement.
+async fn confirm_broadcast() -> Result<()> {
+    let browser = Browser::start(Arc::new(|| {}))?;
+    Target::Local.connect().await?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        if let Some(n) = browser.hears_own() {
+            println!("This machine announces itself as {} ({}, port {}).", n.name, n.address(), n.port);
+            println!("It does so while its daemon runs; have that start at boot (see the README).");
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    bail!(
+        "broadcasting is on, but nothing was heard. A daemon older than this version must be restarted \
+         first, which ends the programs in its sessions. Otherwise see {}, and allow UDP port 5353 in the \
+         firewall.",
+        paths::state_dir()?.join("daemon.log").display()
+    )
 }
 
 fn expect_ok(r: Reply) -> Result<()> {
@@ -257,7 +338,8 @@ async fn browse() -> Result<()> {
     let raw = term::Raw::enter()?;
     term::install_panic_hook();
     let info = term::probe();
-    let mut picker = Picker::new();
+    // Without a network there is nothing to find.
+    let mut picker = Picker::new(Browser::start(Arc::new(|| {})).ok());
     let start = |c: &Config, name: &str| {
         Ok::<_, anyhow::Error>(Manager::start(Target::find(c, name)?, Arc::new(|| {})))
     };

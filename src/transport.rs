@@ -1,6 +1,7 @@
 //! Reaching a daemon: directly on this machine, or through the system's ssh.
 
 use crate::config::{Config, LOCAL, Server};
+use crate::nearby;
 use crate::paths;
 use crate::proto::*;
 use anyhow::{Context, Result, anyhow, bail};
@@ -73,8 +74,20 @@ impl Target {
     }
 }
 
+/// The address of a server found on the local network, which may be another one
+/// each time. Not every system's ssh can look its name up. Blocks for a while.
+fn address(server: &Server) -> Option<String> {
+    let host = server.host();
+    nearby::is_nearby(host).then(|| nearby::resolve(host, server.port.unwrap_or(22))).flatten()
+}
+
+async fn find_address(server: &Server) -> Option<String> {
+    let server = server.clone();
+    tokio::task::spawn_blocking(move || address(&server)).await.ok().flatten()
+}
+
 /// ssh arguments that run `tether <subcommand>` on the server.
-fn ssh_args(server: &Server, interactive: bool, subcommand: &str) -> Vec<String> {
+fn ssh_args(server: &Server, address: Option<&str>, interactive: bool, subcommand: &str) -> Vec<String> {
     let mut a: Vec<String> = vec!["-T".into(), "-x".into()];
     let mut opt = |o: &str| a.extend(["-o".into(), o.into()]);
     opt("ConnectTimeout=10");
@@ -87,6 +100,11 @@ fn ssh_args(server: &Server, interactive: bool, subcommand: &str) -> Vec<String>
         opt("ServerAliveInterval=10");
         opt("ServerAliveCountMax=3");
     }
+    if let Some(address) = address {
+        opt(&format!("HostName={address}"));
+        // Its key belongs to the name, whatever address it has today.
+        opt(&format!("HostKeyAlias={}", server.host()));
+    }
     if let Some(p) = server.port {
         a.extend(["-p".into(), p.to_string()]);
     }
@@ -98,8 +116,9 @@ fn ssh_args(server: &Server, interactive: bool, subcommand: &str) -> Vec<String>
 }
 
 async fn connect_ssh(program: &str, server: &Server) -> Result<(Link<Request, Reply>, Child)> {
+    let address = find_address(server).await;
     let mut child = Command::new(program)
-        .args(ssh_args(server, false, "proxy"))
+        .args(ssh_args(server, address.as_deref(), false, "proxy"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -131,6 +150,9 @@ async fn connect_ssh(program: &str, server: &Server) -> Result<(Link<Request, Re
     {
         bail!("tether is not installed on {} (or not on its PATH)", server.ssh);
     }
+    if address.is_none() && nearby::is_nearby(server.host()) {
+        bail!("{} was not found on this network", server.name);
+    }
     let msg = last.lock().unwrap().clone();
     bail!("{}", if msg.is_empty() { "ssh connection failed".into() } else { msg });
 }
@@ -141,7 +163,8 @@ async fn connect_ssh(program: &str, server: &Server) -> Result<(Link<Request, Re
 pub async fn check_with_askpass(target: &Target, askpass: &Path) -> Result<()> {
     let Target::Ssh { program, server } = target else { return Ok(()) };
     let mut c = Command::new(program);
-    c.args(ssh_args(server, true, "--version")).stdin(Stdio::null()).kill_on_drop(true);
+    let address = find_address(server).await;
+    c.args(ssh_args(server, address.as_deref(), true, "--version")).stdin(Stdio::null()).kill_on_drop(true);
     c.env("SSH_ASKPASS", askpass).env("SSH_ASKPASS_REQUIRE", "force");
     // Tells a client that is its own askpass program what it is run for.
     c.env("TETHER_ASKPASS", "1");
@@ -164,7 +187,8 @@ pub async fn check_with_askpass(target: &Target, askpass: &Path) -> Result<()> {
 /// what is wrong. Returns whether tether answered.
 pub fn check_interactively(target: &Target) -> bool {
     let Target::Ssh { program, server } = target else { return true };
-    match std::process::Command::new(program).args(ssh_args(server, true, "--version")).status() {
+    let args = ssh_args(server, address(server).as_deref(), true, "--version");
+    match std::process::Command::new(program).args(args).status() {
         Ok(s) if s.success() => true,
         Ok(s) if matches!(s.code(), Some(126 | 127)) => {
             println!("\nConnected, but tether was not found on {}.", server.ssh);
@@ -252,5 +276,21 @@ fn copy(mut from: impl Read, mut to: impl Write) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_found_server_is_dialled_by_address_and_trusted_by_name() {
+        let host = nearby::host(7);
+        let s = Server::typed("box", &format!("me@{host}"), Some(2222));
+        let args = ssh_args(&s, Some("fe80::1%eth0"), false, "proxy");
+        let has = |o: String| args.windows(2).any(|w| w[0] == "-o" && w[1] == o);
+        assert!(has("HostName=fe80::1%eth0".into()) && has(format!("HostKeyAlias={host}")), "{args:?}");
+        assert!(args.contains(&s.ssh));
+        assert!(!ssh_args(&s, None, false, "proxy").iter().any(|a| a.starts_with("HostName")));
     }
 }

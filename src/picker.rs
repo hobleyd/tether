@@ -2,6 +2,7 @@
 
 use crate::config::{LOCAL, Server};
 use crate::manager::{Manager, Status, View};
+use crate::nearby::{Browser, Nearby};
 use crate::proto::*;
 use crate::screen::{TermInfo, clean};
 use crate::term;
@@ -56,6 +57,11 @@ pub struct Picker {
     dialog: Dialog,
     pub notice: Option<(String, Instant)>,
     list: ListState,
+    browser: Option<Browser>,
+    /// Servers on the local network that are not in the list.
+    nearby: Vec<Nearby>,
+    /// Which of them the form was last filled in with.
+    filled: Option<Nearby>,
 }
 
 struct Row {
@@ -73,8 +79,16 @@ fn wait<T>(f: impl Future<Output = T>) -> T {
 }
 
 impl Picker {
-    pub fn new() -> Picker {
-        Picker { selected: None, dialog: Dialog::None, notice: None, list: ListState::default() }
+    pub fn new(browser: Option<Browser>) -> Picker {
+        Picker {
+            selected: None,
+            dialog: Dialog::None,
+            notice: None,
+            list: ListState::default(),
+            browser,
+            nearby: vec![],
+            filled: None,
+        }
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
@@ -104,6 +118,12 @@ impl Picker {
             let views: Vec<View> = managers.iter().map(Manager::view).collect();
             let rows = rows(&views);
             let index = self.locate(&rows, managers);
+            if let Some(b) = &self.browser {
+                self.nearby = b.new_ones(managers.iter().filter_map(|m| match &m.target {
+                    Target::Ssh { server, .. } => Some(server),
+                    Target::Local => None,
+                }));
+            }
             if self.notice.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(8)) {
                 self.notice = None;
             }
@@ -189,6 +209,7 @@ impl Picker {
             KeyCode::End | KeyCode::Char('G') => self.selected = go(rows.len()),
             KeyCode::Char('R') => managers.iter().for_each(Manager::refresh),
             KeyCode::Char('a') => {
+                self.filled = None;
                 self.dialog = Dialog::Form {
                     title: "Add server".into(),
                     purpose: Purpose::AddServer,
@@ -268,7 +289,7 @@ impl Picker {
         managers: &[Manager],
         info: &TermInfo,
     ) -> Option<Action> {
-        let Dialog::Form { fields, focus, .. } = &mut self.dialog else { return None };
+        let Dialog::Form { fields, focus, purpose, .. } = &mut self.dialog else { return None };
         let n = fields.len();
         match code {
             KeyCode::Esc => self.dialog = Dialog::None,
@@ -276,6 +297,17 @@ impl Picker {
             KeyCode::BackTab | KeyCode::Up => *focus = (*focus + n - 1) % n,
             KeyCode::Backspace => {
                 fields[*focus].value.pop();
+            }
+            KeyCode::Char('n') if ctrl && matches!(purpose, Purpose::AddServer) => {
+                // The one after the last; it may be gone by now.
+                let at = self.nearby.iter().position(|n| Some(n) == self.filled.as_ref());
+                let next = at.map_or(0, |i| (i + 1) % self.nearby.len());
+                if let Some(n) = self.nearby.get(next) {
+                    fields[0].value = n.address();
+                    fields[1].value = n.name.clone();
+                    fields[2].value = if n.port == 22 { String::new() } else { n.port.to_string() };
+                    self.filled = Some(n.clone());
+                }
             }
             KeyCode::Char('u') if ctrl => fields[*focus].value.clear(),
             KeyCode::Char(c) if !ctrl => fields[*focus].value.push(c),
@@ -358,7 +390,11 @@ impl Picker {
             Layout::vertical([Constraint::Length(2), Constraint::Min(1), Constraint::Length(1)])
                 .horizontal_margin(1)
                 .areas(f.area());
-        f.render_widget(Line::from("tether".bold().fg(Color::Cyan)), head);
+        let mut title = vec!["tether".bold().fg(Color::Cyan)];
+        if !self.nearby.is_empty() {
+            title.push(format!("   on this network: {} · a to add", names(&self.nearby)).dark_gray());
+        }
+        f.render_widget(Line::from(title), head);
 
         let width = body.width as usize;
         let name_width = rows
@@ -392,8 +428,9 @@ impl Picker {
 
         match &self.dialog {
             Dialog::None => {}
-            Dialog::Form { title, fields, focus, .. } => {
-                let inner = popup(f, title, 64, fields.len() as u16 + 2);
+            Dialog::Form { title, fields, focus, purpose } => {
+                let offer = matches!(purpose, Purpose::AddServer) && !self.nearby.is_empty();
+                let inner = popup(f, title, 64, fields.len() as u16 + 2 + offer as u16);
                 let label = fields.iter().map(|x| x.label.len()).max().unwrap_or(0) + 2;
                 let room = (inner.width as usize).saturating_sub(label + 1);
                 for (i, x) in fields.iter().enumerate() {
@@ -413,6 +450,11 @@ impl Picker {
                 let y = inner.y + fields.len() as u16 + 1;
                 let area = Rect { y, height: 1, ..inner }.intersection(f.area());
                 f.render_widget("enter confirm · tab next field · esc cancel".dark_gray(), area);
+                if offer {
+                    let area = Rect { y: y + 1, ..area }.intersection(f.area());
+                    let text = format!("ctrl-n fill in from this network: {}", names(&self.nearby));
+                    f.render_widget(text.fg(Color::Cyan), area);
+                }
             }
             Dialog::Confirm { text, .. } => {
                 let inner = popup(f, "Are you sure?", 64, 4);
@@ -426,6 +468,10 @@ impl Picker {
             }
         }
     }
+}
+
+fn names(all: &[Nearby]) -> String {
+    all.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ")
 }
 
 fn field(label: &'static str, hint: &'static str, value: &str) -> Field {

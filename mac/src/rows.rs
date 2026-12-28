@@ -1,11 +1,13 @@
 //! The rows of the sidebar.
 
 use tether::manager::{Status, View};
+use tether::nearby::Nearby;
 use tether_core::proto::{SessionId, SessionInfo};
 use tether_core::screen::clean;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Row {
+    /// Empty for what is not about a server in the list.
     pub server: String,
     pub kind: Kind,
 }
@@ -28,6 +30,10 @@ pub enum Kind {
     },
     /// After the sessions: a button for a new one.
     Add,
+    /// Above the servers found on the local network.
+    FoundHeader,
+    /// One that could be added.
+    Found(Nearby),
 }
 
 impl Row {
@@ -65,6 +71,13 @@ pub fn rows(server: &str, v: &View) -> Vec<Row> {
         rows.push(row(Kind::Add));
     }
     rows
+}
+
+/// Servers on the local network that are not in the list.
+pub fn found(all: Vec<Nearby>) -> Vec<Row> {
+    let row = |kind| Row { server: String::new(), kind };
+    let header = (!all.is_empty()).then(|| row(Kind::FoundHeader));
+    header.into_iter().chain(all.into_iter().map(|n| row(Kind::Found(n)))).collect()
 }
 
 fn detail(s: &SessionInfo) -> String {
@@ -137,6 +150,15 @@ mod tests {
         let Kind::Session { detail, stale: true, .. } = &r[2].kind else { panic!("{r:?}") };
         assert_eq!(detail, "2h ago · vim");
         assert_eq!(waiting(&r), 1);
+    }
+
+    #[test]
+    fn found_servers_have_a_header() {
+        assert!(found(vec![]).is_empty());
+        let n = Nearby::new(&tether::nearby::host(1), 22, "box", "me").unwrap();
+        let r = found(vec![n.clone()]);
+        assert_eq!((&r[0].kind, &r[1].kind), (&Kind::FoundHeader, &Kind::Found(n)));
+        assert_eq!(neighbour(&r, None, 1), None);
     }
 
     #[test]

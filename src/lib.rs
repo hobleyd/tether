@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod manager;
+pub mod nearby;
 pub mod paths;
 pub mod transport;
 

@@ -53,6 +53,32 @@ tether new devbox --name api -C ~/src/api --run claude
 tether attach devbox:api
 ```
 
+## Servers without a fixed address
+
+A server can announce itself on the local network, so that it needs neither a DNS
+entry nor a fixed IP address. On the server:
+
+```bash
+tether broadcast on              # --port 2222 if its SSH server is not on 22
+```
+
+Clients on the same network then offer it: `tether` when you press `a` (then `ctrl-n`),
+the Mac app at the bottom of the sidebar, and the iPhone app at the end of the list.
+`tether nearby` prints the command that adds it.
+
+It is saved as `user@tether-<id>.local`, a name that stays the same for good. Clients
+look up its current address each time they connect, so it may change at any time.
+
+- Connecting is still `ssh`, with the same keys and host key checks. Only the finding
+  is new.
+- It works within one network. Across routers, VPNs and guest Wi-Fi that keeps
+  devices apart, use an address as before.
+- The server must allow UDP port 5353 (mDNS) in its firewall, besides SSH.
+- Only a running daemon announces, so have it start at boot: see
+  [After a reboot](#after-a-reboot).
+- A daemon from before this version must be restarted once, which ends the programs in
+  its sessions. After that, `tether broadcast on` and `off` work within seconds.
+
 ## Mac app
 
 `mac/` is a Mac app for the same sessions, with the list at the left and a terminal
@@ -166,6 +192,10 @@ can save before its programs are stopped) and `loginctl enable-linger`.
 - All network traffic goes through your system's `ssh`, with your keys,
   `known_hosts` and `~/.ssh/config`. tether adds no network listener and no
   cryptography of its own. (The iPhone app differs, see below.)
+- `tether broadcast on` tells everyone on the local network the machine's name, your
+  user name and the SSH port, and has the daemon answer mDNS queries (UDP 5353). It is
+  off unless you turn it on. Announcements are not trusted: another machine could claim
+  a server's name, but not its SSH host key.
 - iOS has no `ssh` to use, so the iPhone app has its own client ([russh]). Its key is
   made on the phone and kept in the keychain of that device only. Each server's host
   key must be accepted once, and a changed one is refused.
@@ -188,6 +218,11 @@ clear_scrollback = true
 
 # Read by the daemon on this machine: restore sessions after a reboot.
 save_sessions = true
+
+# Read by the daemon on this machine, also while it runs: announce it on the
+# local network, and the port its SSH server is on. See "tether broadcast".
+broadcast = false
+broadcast_port = 22
 
 [[server]]
 name = "devbox"

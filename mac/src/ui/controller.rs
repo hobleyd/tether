@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use tether::CLIENT_ENV;
 use tether::config::{Config, LOCAL, Server};
 use tether::manager::Manager;
+use tether::nearby::{Browser, Nearby};
 use tether::transport::{Target, check_with_askpass};
 use tether_core::client::{Client, Dial, Status};
 use tether_core::proto::{NewSession, Reply, Request, SessionId};
@@ -60,6 +61,7 @@ struct Parts {
 pub struct Ivars {
     rt: Runtime,
     managers: RefCell<Vec<Arc<Manager>>>,
+    browser: RefCell<Option<Browser>>,
     shown: RefCell<Vec<Row>>,
     parts: OnceCell<Parts>,
     /// The session at the right: its server and id.
@@ -209,7 +211,7 @@ define_class!(
                 }
                 _ => {}
             }
-            if let Some(r) = &row {
+            if let Some(r) = row.as_ref().filter(|r| !r.server.is_empty()) {
                 add(&format!("New Session on {}…", r.server), sel!(newSessionOnClicked:));
                 add("Reconnect", sel!(reconnectClicked:));
                 if r.server != LOCAL {
@@ -263,6 +265,10 @@ define_class!(
             match (&row.kind, row.session()) {
                 (rows::Kind::Note { retry: true, .. }, _) => self.reach(&row.server),
                 (rows::Kind::Add, _) => self.ask_for_session(&row.server),
+                (rows::Kind::Found(n), _) => {
+                    let port = if n.port == 22 { String::new() } else { n.port.to_string() };
+                    self.ask_for_server([n.address(), n.name.clone(), port, String::new()]);
+                }
                 (_, Some(id)) => {
                     let failed = p.term.with_client(|c| matches!(c.view().status, Status::Failed(_)));
                     if failed == Some(true) {
@@ -356,7 +362,7 @@ define_class!(
 
         #[unsafe(method(addServer:))]
         fn add_server(&self, _: Option<&AnyObject>) {
-            self.ask_for_server();
+            self.ask_for_server(Default::default());
         }
 
         #[unsafe(method(removeServer:))]
@@ -426,6 +432,7 @@ impl Controller {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             rt: Runtime::new().expect("starting the network threads"),
             managers: RefCell::default(),
+            browser: RefCell::default(),
             shown: RefCell::default(),
             parts: OnceCell::new(),
             current: RefCell::default(),
@@ -572,6 +579,8 @@ impl Controller {
             }
             Err(e) => tell("The list of servers could not be read", &format!("{e:#}")),
         }
+        // Without a network there is nothing to find.
+        *self.ivars().browser.borrow_mut() = Browser::start(list_changed()).ok();
         self.refresh_list();
     }
 
@@ -694,6 +703,7 @@ impl Controller {
             .borrow()
             .iter()
             .flat_map(|m| rows::rows(m.target.name(), &m.view()))
+            .chain(rows::found(self.found()))
             .collect();
         if *self.ivars().shown.borrow() != new {
             let badge = match rows::waiting(&new) {
@@ -708,6 +718,16 @@ impl Controller {
         }
         self.select_current();
         self.reopen_last();
+    }
+
+    /// Servers on the local network that could be added.
+    fn found(&self) -> Vec<Nearby> {
+        let managers = self.ivars().managers.borrow();
+        let known = managers.iter().filter_map(|m| match &m.target {
+            Target::Ssh { server, .. } => Some(server),
+            Target::Local => None,
+        });
+        self.ivars().browser.borrow().as_ref().map_or_else(Vec::new, |b| b.new_ones(known))
     }
 
     fn reopen_last(&self) {
@@ -964,8 +984,8 @@ impl Controller {
         }
     }
 
-    fn ask_for_server(&self) {
-        let mut typed = [String::new(), String::new(), String::new(), String::new()];
+    /// `typed` is what the fields hold at first.
+    fn ask_for_server(&self, mut typed: [String; 4]) {
         let mut why = String::new();
         // Asks again, with the text kept, until it is right.
         let name = loop {

@@ -15,7 +15,8 @@ const SEPARATOR: f64 = 8.0;
 
 pub fn height(row: &Row) -> f64 {
     match &row.kind {
-        Kind::Server => 28.0,
+        Kind::Server | Kind::FoundHeader => 28.0,
+        Kind::Found(_) => 42.0,
         Kind::Session { .. } => 42.0,
         Kind::Note { retry: true, .. } => 64.0,
         Kind::Note { .. } => 24.0,
@@ -67,6 +68,14 @@ pub fn view(mtm: MainThreadMarker, row: &Row, width: f64, target: &AnyObject) ->
         Kind::Server => {
             let l = label(&row.server, 4.0, 18.0, &NSFont::boldSystemFontOfSize(12.0), &grey);
             l.setAlignment(NSTextAlignment::Center);
+        }
+        Kind::FoundHeader => {
+            let l = label("On this network", 4.0, 18.0, &NSFont::boldSystemFontOfSize(12.0), &grey);
+            l.setAlignment(NSTextAlignment::Center);
+        }
+        Kind::Found(n) => {
+            label(&n.name, 20.0, 18.0, &NSFont::systemFontOfSize(13.0), &NSColor::linkColor());
+            label(&format!("Click to add, as {}", n.user), 4.0, 15.0, &small, &grey);
         }
         Kind::Session { name, detail, attention, stale, .. } => {
             let (name, colour) = match (attention, stale) {
