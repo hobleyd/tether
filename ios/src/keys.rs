@@ -74,7 +74,7 @@ pub fn bar(claude: bool) -> Vec<BarKey> {
     const LEFT: BarKey = k("←", "Left", Press(Key::Left, Mods::NONE));
     const RIGHT: BarKey = k("→", "Right", Press(Key::Right, Mods::NONE));
     const STOP: BarKey = k("^C", "Control C", Ctrl('c'));
-    const LINE: BarKey = k("⇧⏎", "New line", Press(Key::Newline, Mods::NONE));
+    const ENTER: BarKey = k("⏎", "Enter", Press(Key::Enter, Mods::NONE));
     const PASTE: BarKey = k("paste", "Paste", Paste);
     const SLASH: BarKey = k("/", "Slash", Text("/"));
     const PIPE: BarKey = k("|", "Pipe", Text("|"));
@@ -95,13 +95,13 @@ pub fn bar(claude: bool) -> Vec<BarKey> {
     const BANG: BarKey = k("!", "Exclamation mark", Text("!"));
     if claude {
         vec![
-            ESC, UP, DOWN, LEFT, RIGHT, SLASH, LINE, MODE, STOP, CTRL, TAB, PASTE, AT, BANG, DETAIL, SEARCH,
+            ESC, UP, DOWN, LEFT, RIGHT, SLASH, ENTER, MODE, STOP, CTRL, TAB, PASTE, AT, BANG, DETAIL, SEARCH,
             ALT, PIPE, TILDE, DASH, TICK, PGUP, PGDN, HOME, END, DEL, EOF, SUSPEND, CLEAR,
         ]
     } else {
         vec![
             ESC, CTRL, TAB, UP, DOWN, LEFT, RIGHT, STOP, SLASH, PIPE, DASH, TILDE, PASTE, SEARCH, EOF,
-            SUSPEND, CLEAR, ALT, TICK, AT, BANG, HOME, END, PGUP, PGDN, DEL, MODE, LINE, DETAIL,
+            SUSPEND, CLEAR, ALT, TICK, AT, BANG, HOME, END, PGUP, PGDN, DEL, MODE, ENTER, DETAIL,
         ]
     }
 }

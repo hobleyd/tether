@@ -5,8 +5,6 @@ use alacritty_terminal::term::TermMode;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
     Enter,
-    /// A line break inside a prompt, rather than submitting it.
-    Newline,
     Tab,
     Esc,
     Backspace,
@@ -63,10 +61,9 @@ pub fn key(k: Key, m: Mods, mode: TermMode) -> Vec<u8> {
         out
     };
     match k {
+        // Alt-Enter: Claude Code and most line editors insert a line break.
         Key::Enter if m.shift && !m.alt => b"\x1b\r".to_vec(),
         Key::Enter => plain(b"\r"),
-        // Alt-Enter: Claude Code and most line editors insert a line break.
-        Key::Newline => b"\x1b\r".to_vec(),
         Key::Tab if m.shift => b"\x1b[Z".to_vec(),
         Key::Tab => plain(b"\t"),
         Key::Esc => plain(b"\x1b"),
@@ -171,7 +168,7 @@ mod tests {
         assert_eq!(key(Key::Left, CTRL, TermMode::APP_CURSOR), b"\x1b[1;5D");
         assert_eq!(key(Key::Tab, Mods::SHIFT, none), b"\x1b[Z");
         assert_eq!(key(Key::Enter, Mods::NONE, none), b"\r");
-        assert_eq!(key(Key::Newline, Mods::NONE, none), b"\x1b\r");
+        assert_eq!(key(Key::Enter, Mods::SHIFT, none), b"\x1b\r");
         assert_eq!(key(Key::PageUp, Mods::NONE, none), b"\x1b[5~");
         assert_eq!(key(Key::Backspace, ALT, none), b"\x1b\x7f");
         assert_eq!(key(Key::F(1), Mods::NONE, none), b"\x1bOP");
