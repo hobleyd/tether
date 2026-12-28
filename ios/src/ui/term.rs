@@ -540,9 +540,10 @@ impl TermView {
         self.send(data);
     }
 
-    /// Whether typing should first delete the word that was just double-tapped.
+    /// Whether new text should first delete the word that was just double-tapped.
     /// Claude Code selects a word in its prompt, and backspace deletes it, but
-    /// typing drops the selection and inserts in the middle of the word.
+    /// typing or pasting inserts in the middle of the word. It drops the
+    /// selection when the terminal changes size, as when the compose box opens.
     fn replaces_word(&self) -> bool {
         let iv = self.ivars();
         let Some(tap) = iv.last_tap.get().filter(|t| t.double) else { return false };
@@ -565,7 +566,12 @@ impl TermView {
 
     /// Text to insert as one piece.
     pub fn paste(&self, text: &str) {
-        self.send(keys::paste(text, self.mode()));
+        let mut data = keys::paste(text, self.mode());
+        // Control characters are dropped, which may leave nothing to insert.
+        if text.contains(|c: char| !c.is_control()) && self.replaces_word() {
+            data.splice(0..0, keys::key(Key::Backspace, Mods::NONE, self.mode()));
+        }
+        self.send(data);
     }
 
     pub fn perform(&self, a: Action) {
