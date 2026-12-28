@@ -207,7 +207,8 @@ fn output_survives_repeated_drops_exactly_once() {
         sleep(700);
         w.signal_last(libc::SIGKILL);
     }
-    t.wait_text("finished");
+    // Slow machines take 0.1 s for each of the 300 sleeps.
+    t.wait("finished", 90, |l| l.iter().any(|l| l == "finished"));
     sleep(300);
     let got = numbers(&t.lines());
     assert_eq!(got, (1..=3000).collect::<Vec<_>>());
@@ -314,7 +315,9 @@ fn sessions_come_back_after_a_reboot() {
     t.wait_text("restored after a restart");
     t.wait("the scrollback", 10, |l| numbers(l) == (1..=200).collect::<Vec<_>>());
     t.wait("the offer", 15, |l| {
-        l.iter().rev().take_while(|l| !l.contains("restored")).any(|l| l.contains("sleep 1000"))
+        // A long host name or directory in the prompt wraps the command.
+        let after = l.iter().rposition(|l| l.contains("restored")).map_or(0, |i| i + 1);
+        l[after..].concat().replace(' ', "").contains("sleep1000")
     });
     sleep(500);
     assert_eq!(std::fs::read_to_string(dir.join("ran")).unwrap(), "ran\n", "it was run again");
