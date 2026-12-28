@@ -439,7 +439,11 @@ fn servers_can_be_added_and_removed_in_the_picker() {
     t.send("D");
     t.wait_text("Remove near");
     t.send("y");
-    t.wait("it to go", 10, |l| !l.iter().any(|l| l.contains("you@near")));
+    // The list leaves the screen while the action is carried out, so wait for
+    // it to come back without the server.
+    t.wait("it to go", 10, |l| {
+        l.iter().any(|l| l.contains("me@far")) && !l.iter().any(|l| l.contains("you@near"))
+    });
     assert!(!std::fs::read_to_string(w.path("config.toml")).unwrap().contains("near"));
 }
 
