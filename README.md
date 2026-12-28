@@ -130,8 +130,8 @@ copy it. Swipe a session left to rename or end it.
 The keyboard types exactly what you tap: no capitals, corrections, curly quotes or
 double-space full stops. Above it is a row of the keys iOS lacks:
 
-- Swipe the row for more. Claude Code sessions get `esc`, arrows, `/`, `⇧tab`, `⇧⏎` (new
-  line) and `^C` first; shells get `ctrl`, `tab` and arrows first.
+- Swipe the row for more. Claude Code sessions get `esc`, arrows, `/`, `⇧⏎` (new line),
+  `⇧tab` and `^C` first; shells get `ctrl`, `tab` and arrows first.
 - `ctrl` and `alt` apply to the next key. Double-tap to lock them. Arrows repeat
   when held.
 - The pencil opens a box for writing prose, with autocorrect and dictation. *Send*
