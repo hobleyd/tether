@@ -43,15 +43,15 @@ pub fn build(mtm: MainThreadMarker) {
         menu
     };
     add(
-        "tether",
+        "Tether",
         vec![
-            plain("About tether", sel!(orderFrontStandardAboutPanel:), ""),
+            plain("About Tether", sel!(orderFrontStandardAboutPanel:), ""),
             line(),
-            plain("Hide tether", sel!(hide:), "h"),
+            plain("Hide Tether", sel!(hide:), "h"),
             item(mtm, "Hide Others", sel!(hideOtherApplications:), "h", CMD | Flags::Option),
             plain("Show All", sel!(unhideAllApplications:), ""),
             line(),
-            plain("Quit tether", sel!(terminate:), "q"),
+            plain("Quit Tether", sel!(terminate:), "q"),
         ],
     );
     add(

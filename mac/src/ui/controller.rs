@@ -532,7 +532,7 @@ impl Controller {
         window.setContentViewController(Some(&split));
         window.setContentSize(frame.size);
         window.setMinSize(objc2_core_foundation::CGSize::new(560.0, 320.0));
-        window.setTitle(&ns("tether"));
+        window.setTitle(&ns("Tether"));
         let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), &ns("main"));
         toolbar.setDelegate(Some(ProtocolObject::from_ref(self)));
         toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
@@ -816,7 +816,7 @@ impl Controller {
         let p = self.parts();
         *self.ivars().current.borrow_mut() = None;
         p.term.set_client(None);
-        p.window.setTitle(&ns("tether"));
+        p.window.setTitle(&ns("Tether"));
         p.window.setSubtitle(&ns(""));
         p.banner.setHidden(true);
         p.empty.setStringValue(&ns(why));
@@ -1067,7 +1067,7 @@ async fn reach(target: &Target) -> Result<()> {
     check_with_askpass(target, &me).await?;
     if let Err(e) = target.connect().await {
         bail!(
-            "Logging in worked, but connecting without questions did not: {e:#}\n\ntether reconnects by \
+            "Logging in worked, but connecting without questions did not: {e:#}\n\nTether reconnects by \
              itself, so it needs an SSH key it can use unattended. Set one up with ssh-copy-id, and load \
              it with ssh-add if it has a passphrase."
         );

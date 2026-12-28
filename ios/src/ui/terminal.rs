@@ -458,7 +458,7 @@ impl TerminalController {
             self.toast("Copied");
         }
         if let Some(n) = notice {
-            tell(self, "tether", &n);
+            tell(self, "Tether", &n);
         }
         if matches!(status, Status::Ended { before: false, .. }) {
             if let Some(nav) = self.navigationController() {

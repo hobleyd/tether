@@ -68,7 +68,7 @@ define_class!(
         fn view_did_load(&self) {
             let _: () = unsafe { msg_send![super(self), viewDidLoad] };
             let mtm = self.mtm();
-            self.setTitle(Some(&ns("tether")));
+            self.setTitle(Some(&ns("Tether")));
             let me = Weak::from(self);
             let add = action(mtm, "Add server", "plus", move || {
                 if let Some(me) = me.load() {

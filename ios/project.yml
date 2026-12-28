@@ -44,10 +44,10 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: tether
+        CFBundleDisplayName: Tether
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSLocalNetworkUsageDescription: tether finds servers on your local network and connects to them over SSH.
+        NSLocalNetworkUsageDescription: Tether finds servers on your local network and connects to them over SSH.
         # What servers announce: see core/src/nearby.rs.
         NSBonjourServices: [_tether._tcp]
         UILaunchScreen: {}
