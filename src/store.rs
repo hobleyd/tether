@@ -119,8 +119,15 @@ pub fn observe(shell: i32, foreground: Option<i32>) -> (Option<PathBuf>, Option<
             Some(c.cwd.into()),
             Some(Running::Claude { conversation: c.session_id, args: claude_args(&argv) }),
         ),
+        // The very command that is stopping the daemon must not be offered again.
+        None if is_shutdown(&argv) => (cwd, None),
         None => (cwd, Some(Running::Program(argv))),
     }
+}
+
+fn is_shutdown(argv: &[String]) -> bool {
+    matches!(argv, [program, command, ..] if command == "shutdown"
+        && Path::new(program).file_name().is_some_and(|n| n == "tether"))
 }
 
 /// Claude Code describes each of its processes in a file named after its pid.
@@ -231,5 +238,13 @@ mod tests {
         let r = resume(&Running::Program(v(&["vim", "my file", "it's"]))).unwrap();
         assert_eq!(r, Typed { text: r"vim 'my file' 'it'\''s'".into(), run: false });
         assert!(resume(&Running::Program(v(&["sh", "-c", "a\nb"]))).is_none());
+    }
+
+    #[test]
+    fn stopping_the_daemon_is_not_offered_again() {
+        assert!(is_shutdown(&v(&["tether", "shutdown"])));
+        assert!(is_shutdown(&v(&["/usr/local/bin/tether", "shutdown"])));
+        assert!(!is_shutdown(&v(&["tether", "attach", "shutdown"])));
+        assert!(!is_shutdown(&v(&["shutdown", "now"])));
     }
 }

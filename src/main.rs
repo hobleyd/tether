@@ -89,7 +89,10 @@ enum Cmd {
         #[arg(short, long, value_parser = clap::value_parser!(u16).range(1..))]
         port: Option<u16>,
     },
-    /// End ALL sessions on this machine for good, and stop its daemon
+    /// Stop this machine's daemon, and the programs in its sessions
+    ///
+    /// The sessions are saved, and restored when the daemon next starts, as
+    /// after a reboot. To end one for good, use `kill`.
     Shutdown,
     /// Run the daemon in the foreground (normally started automatically)
     Daemon,
@@ -224,7 +227,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             confirm_broadcast().await?;
         }
-        Cmd::Shutdown => expect_ok(Target::Local.connect().await?.call(Request::Shutdown).await?)?,
+        Cmd::Shutdown => shutdown().await?,
         Cmd::Daemon | Cmd::Proxy => unreachable!(),
     }
     Ok(())
@@ -258,6 +261,28 @@ async fn confirm_broadcast() -> Result<()> {
          firewall.",
         paths::state_dir()?.join("daemon.log").display()
     )
+}
+
+async fn shutdown() -> Result<()> {
+    // Connecting as usual would start a daemon, and every session with it.
+    if std::os::unix::net::UnixStream::connect(paths::socket()?).is_err() {
+        println!("The daemon is not running.");
+        return Ok(());
+    }
+    let mut conn = Target::Local.connect().await?;
+    if conn.version < 3 {
+        bail!(
+            "the running daemon is an older version, which would delete its sessions. \
+             Stop it with SIGTERM instead, which saves them: pkill -u $USER -f 'tether daemon'"
+        );
+    }
+    expect_ok(conn.call(Request::Shutdown).await?)?;
+    // It closes the connection by ending, once everything is saved.
+    let ended = async { while conn.link.rx.recv().await.is_some() {} };
+    if tokio::time::timeout(Duration::from_secs(15), ended).await.is_err() {
+        bail!("the daemon is still stopping");
+    }
+    Ok(())
 }
 
 fn expect_ok(r: Reply) -> Result<()> {

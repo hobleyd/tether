@@ -75,6 +75,11 @@ pub struct State {
     master: Option<Box<dyn MasterPty + Send>>,
     cwd: String,
     running: Option<Running>,
+    /// `running` is from before a restart, and nothing has taken its place yet.
+    /// It must not be forgotten if the next restart comes soon.
+    unresumed: bool,
+    /// Text for the shell is still waiting for its prompt.
+    typing: bool,
     exited_at: Option<Instant>,
     /// Kept to describe the session on disk.
     env: Vec<(String, String)>,
@@ -141,7 +146,7 @@ impl Session {
         if !std::path::Path::new(&saved.cwd).is_dir() {
             saved.cwd = paths::account().home;
         }
-        let typed = saved.running.take().and_then(|r| store::resume(&r));
+        let typed = saved.running.as_ref().and_then(store::resume);
         Session::start(id, saved, &screen, typed)
     }
 
@@ -173,7 +178,9 @@ impl Session {
                 active: Instant::now(),
                 master,
                 cwd: saved.cwd,
-                running: None,
+                unresumed: saved.running.is_some(),
+                running: saved.running,
+                typing: false,
                 exited_at: None,
                 env: saved.env,
                 term: saved.term,
@@ -247,6 +254,7 @@ impl Session {
 
         if let Some(t) = typed {
             let s = session.clone();
+            s.lock().typing = true;
             std::thread::spawn(move || s.type_at_prompt(t));
         }
         Ok(session)
@@ -264,6 +272,7 @@ impl Session {
             }
         }
         self.write(format!("{}{}", t.text, if t.run { "\r" } else { "" }).into_bytes());
+        self.lock().typing = false;
     }
 
     /// Note what is running now, for the next restart.
@@ -281,6 +290,11 @@ impl Session {
         if let Some(cwd) = cwd.and_then(|c| c.into_os_string().into_string().ok()) {
             st.cwd = cwd;
         }
+        // Programs seen before the prompt belong to the shell's startup.
+        if st.unresumed && (st.typing || running.is_none()) {
+            return;
+        }
+        st.unresumed = false;
         st.running = running;
     }
 
@@ -449,6 +463,8 @@ impl State {
         }
         c.input = offset + data.len() as u64;
         c.used = Instant::now();
+        // The user has taken over, so an offered command is dealt with.
+        self.unresumed &= self.typing;
         Ok(data[known..].to_vec())
     }
 }

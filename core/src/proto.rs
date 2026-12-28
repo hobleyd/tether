@@ -10,8 +10,9 @@ use tokio::task::JoinHandle;
 
 /// Bump on any change to the messages below. To stay compatible, only add
 /// variants, at the end, and send them only to peers that know them.
-pub const VERSION: u32 = 2;
-/// Oldest version still spoken. 2 added `Reply::Instance`.
+pub const VERSION: u32 = 3;
+/// Oldest version still spoken. 2 added `Reply::Instance`. Since 3,
+/// `Request::Shutdown` keeps the sessions for the next daemon.
 pub const MIN_VERSION: u32 = 1;
 /// Printed by `tether proxy` so the client can skip login banners.
 pub const MAGIC: &[u8] = b"\n\0tether-proxy\0\n";
@@ -40,6 +41,7 @@ pub enum Request {
     Kill {
         id: SessionId,
     },
+    /// Save the sessions and stop the daemon. The connection closes when it has.
     Shutdown,
     Attach(Attach),
     /// `offset` is the position of `data` in everything this client ever typed.
@@ -210,14 +212,16 @@ pub enum Greeting {
 pub struct Conn {
     pub link: Link<Request, Reply>,
     pub host: String,
+    /// The protocol version spoken.
+    pub version: u32,
     /// What the connection runs over, such as an ssh process. It ends when
     /// this is dropped.
     _over: Box<dyn Send>,
 }
 
 impl Conn {
-    pub fn new(link: Link<Request, Reply>, host: String, over: impl Send + 'static) -> Conn {
-        Conn { link, host, _over: Box::new(over) }
+    pub fn new(link: Link<Request, Reply>, host: String, version: u32, over: impl Send + 'static) -> Conn {
+        Conn { link, host, version, _over: Box::new(over) }
     }
 
     /// Send one request and wait for its reply. Not for attached connections.

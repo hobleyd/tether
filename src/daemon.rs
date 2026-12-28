@@ -28,6 +28,8 @@ struct Daemon {
     /// so a forgotten session is not written back.
     disk: Mutex<bool>,
     save_now: Notify,
+    /// A client asked the daemon to stop.
+    stop_now: Notify,
     stopping: AtomicBool,
     broadcast: Mutex<Option<tokio::task::AbortHandle>>,
 }
@@ -61,6 +63,9 @@ pub async fn run() -> Result<()> {
 
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
+    // systemd sends this right after SIGTERM to a daemon started from a login
+    // session. It must not cut the final save short.
+    let mut hup = signal(SignalKind::hangup())?;
     *daemon.broadcast.lock().unwrap() = Some(tokio::spawn(tether::nearby::broadcast()).abort_handle());
     let d = daemon.clone();
     tokio::spawn(async move {
@@ -75,6 +80,8 @@ pub async fn run() -> Result<()> {
             a = listener.accept() => a,
             _ = term.recv() => break,
             _ = int.recv() => break,
+            _ = hup.recv() => break,
+            _ = daemon.stop_now.notified() => break,
         };
         match accepted {
             Ok((stream, _)) => {
@@ -219,15 +226,17 @@ impl Daemon {
                 }
                 continue;
             }
-            let shutdown = matches!(req, Request::Shutdown);
+            if let Request::Shutdown = req {
+                // Nothing is ending yet, so this sees what is really running.
+                let all: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
+                all.iter().for_each(|s| s.observe());
+                conn.tx.send(Reply::Ok)?;
+                self.stop_now.notify_one();
+                // The client waits for the connection to close with the process.
+                return std::future::pending().await;
+            }
             let reply = self.handle(req).unwrap_or_else(|e| Reply::Error(format!("{e:#}")));
             conn.tx.send(reply)?;
-            if shutdown {
-                self.stop_broadcast();
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                let _ = std::fs::remove_file(paths::socket()?);
-                std::process::exit(0);
-            }
         }
         Ok(())
     }
@@ -273,14 +282,6 @@ impl Daemon {
                     s.kill();
                 }
                 self.forget(id);
-                Reply::Ok
-            }
-            Request::Shutdown => {
-                let all: Vec<_> = self.sessions.lock().unwrap().drain().collect();
-                for (id, s) in all {
-                    s.kill();
-                    self.forget(id);
-                }
                 Reply::Ok
             }
             _ => bail!("not attached to a session"),

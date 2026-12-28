@@ -2,8 +2,8 @@
 
 Persistent terminal sessions on this machine and others, in one list. Sessions
 keep running when you disconnect, and a dropped network heals by itself without
-losing output or keystrokes. After a reboot they are restored, Claude Code
-conversations included.
+losing output or keystrokes. After a shutdown or a crash they are restored, Claude
+Code conversations included.
 
 ## Install
 
@@ -76,7 +76,7 @@ look up its current address each time they connect, so it may change at any time
 - The server must allow UDP port 5353 (mDNS) in its firewall, besides SSH.
 - Only a running daemon announces, so have it start at boot: see
   [After a reboot](#after-a-reboot).
-- A daemon from before this version must be restarted once, which ends the programs in
+- A daemon from before version 0.4 must be restarted once, which ends the programs in
   its sessions. After that, `tether broadcast on` and `off` work within seconds.
 
 ## Mac app
@@ -177,7 +177,8 @@ daemon next starts, with their name, scrollback and directory. In each one:
 - **What you typed** while the server was away is not sent, as it was meant for
   the old programs.
 
-An orderly shutdown saves everything. After a crash or power cut, up to the last
+An orderly shutdown saves everything, whether of the machine or of the daemon alone
+with `tether shutdown`. After a crash or power cut, up to the last
 minute of scrollback is missing. Full-screen programs' contents, shell variables
 and background jobs are not restored.
 
@@ -185,7 +186,7 @@ The daemon starts when a client first connects. To start it at boot on Linux,
 run `tether daemon` as a systemd user service with `KillMode=mixed` (so that it
 can save before its programs are stopped) and `loginctl enable-linger`.
 
-`tether kill` and `tether shutdown` forget sessions for good.
+Only `tether kill`, or ending a session in one of the apps, forgets it for good.
 
 ## Security
 
@@ -234,8 +235,10 @@ ssh_args = ["-i", "~/.ssh/devbox"]  # optional
 
 ## Limits
 
-- Installing a new version does not affect a running daemon. Restarting the
-  daemon restores sessions as a reboot does; `tether shutdown` ends them.
+- Installing a new version does not affect a running daemon. `tether shutdown` stops
+  it, and the next one restores the sessions as after a reboot. Daemons up to 0.4.2
+  delete them on `tether shutdown`: stop those with SIGTERM
+  (`pkill -u $USER -f 'tether daemon'`), which does save them.
 - Reconnecting needs an SSH key that works without prompts (ssh-agent is fine).
 - A shared ssh `ControlMaster` is deliberately not used.
 - When several clients attach to one session, it takes the size of the one last used.

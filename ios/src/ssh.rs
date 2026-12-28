@@ -133,7 +133,7 @@ pub async fn connect(server: &Server, key: &PrivateKey) -> Result<Conn> {
         loop {
             let mut link = proxy(&ssh, server).await?;
             match greet(&mut link, version).await? {
-                Greeting::Ready { host } => return Ok(Conn::new(link, host, ssh)),
+                Greeting::Ready { host } => return Ok(Conn::new(link, host, version, ssh)),
                 // An older daemon hangs up on newer clients, so call again.
                 Greeting::Older(v) => version = v,
             }

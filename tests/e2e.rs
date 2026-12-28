@@ -337,9 +337,68 @@ fn sessions_come_back_after_a_reboot() {
     // A crash or power cut gives no warning at all.
     w.reboot(libc::SIGKILL);
     assert!(w.ok(&["ls", "local"]).contains("local:renamed"));
-    // An explicit shutdown means the sessions are over.
+}
+
+/// `tether shutdown`, and the signals of a system that is going down.
+#[test]
+fn sessions_come_back_after_every_kind_of_shutdown() {
+    let w = World::new();
+    w.ok(&["new", "-d", "-n", "one"]);
+    let mut t = w.terminal(&["attach", "one"]);
+    sleep(1000);
+    // Later than the first save, and well before the next one of the screen.
+    sleep(6000);
+    t.send("echo kept-''1; sleep 1234\r");
+    t.wait_text("kept-1");
+    drop(t);
+    let pid = w.daemon();
     w.ok(&["shutdown"]);
-    sleep(1500);
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "returned before the daemon had stopped");
+    assert!(!w.path("state/daemon.sock").exists());
+    // With no daemon there is nothing to do, least of all to start one.
+    assert!(w.ok(&["shutdown"]).contains("not running"));
+    assert!(!w.path("state/daemon.sock").exists());
+
+    let offered = |t: &Terminal| {
+        t.wait("the offer", 15, |l| {
+            let after = l.iter().rposition(|l| l.contains("restored")).map_or(0, |i| i + 1);
+            l[after..].concat().replace(' ', "").contains("sleep1234")
+        });
+    };
+    let t = w.terminal(&["attach", "one"]);
+    t.wait_text("kept-1");
+    offered(&t);
+    drop(t);
+
+    // Again before anybody dealt with the offer, once it was looked at and saved.
+    sleep(6000);
+    w.reboot(libc::SIGHUP);
+    // And again at once, before the shell even has its prompt.
+    w.ok(&["ls", "local"]);
+    w.reboot(libc::SIGTERM);
+    let mut t = w.terminal(&["attach", "one"]);
+    t.wait_text("kept-1");
+    offered(&t);
+
+    // Declined, so not offered another time.
+    t.send("\x03");
+    sleep(300);
+    t.send("echo declined\r");
+    t.wait_text("declined");
+    sleep(6000);
+    drop(t);
+    w.ok(&["shutdown"]);
+    let t = w.terminal(&["attach", "one"]);
+    t.wait_text("declined");
+    sleep(3000);
+    let l = t.lines();
+    let after = l.iter().rposition(|l| l.contains("restored")).unwrap();
+    assert!(!l[after..].concat().contains("sleep"), "{l:?}");
+    drop(t);
+
+    // Ending a session is what makes it go away.
+    w.ok(&["kill", "one"]);
+    w.ok(&["shutdown"]);
     assert_eq!(w.ok(&["ls", "local"]), "");
 }
 

@@ -50,7 +50,7 @@ impl Target {
         loop {
             let (mut link, ssh) = self.open().await?;
             match greet(&mut link, version).await? {
-                Greeting::Ready { host } => return Ok(Conn::new(link, host, ssh)),
+                Greeting::Ready { host } => return Ok(Conn::new(link, host, version, ssh)),
                 // An older daemon hangs up on newer clients, so call again.
                 Greeting::Older(v) => version = v,
             }
