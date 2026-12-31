@@ -173,6 +173,20 @@ impl Screen {
     pub fn grid(&self) -> &Grid<Cell> {
         self.inner.term.grid()
     }
+    /// Changes with the text there is to read, but not with colours, the cursor
+    /// or what was shown and then erased. Only comparable within a process.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let g = self.grid();
+        let mut h = DefaultHasher::new();
+        g.history_size().hash(&mut h);
+        for l in 0..g.screen_lines() {
+            for c in 0..g.columns() {
+                g[Line(l as i32)][Column(c)].c.hash(&mut h);
+            }
+        }
+        h.finish()
+    }
     pub fn mode(&self) -> TermMode {
         *self.inner.term.mode()
     }
@@ -916,5 +930,21 @@ mod tests {
     #[test]
     fn many_keyboard_pushes_do_not_panic() {
         round_trip(&"\x1b[>1u".repeat(10_000));
+    }
+
+    #[test]
+    fn fingerprint_ignores_what_does_not_stay() {
+        let mut s = Screen::new(Size { cols: 20, rows: 3 }, true);
+        let mut then = |data: &str| {
+            s.process(data.as_bytes(), &mut vec![]);
+            s.fingerprint()
+        };
+        let before = then("hello\r\n");
+        assert_ne!(then("\x1b7checking"), before);
+        assert_eq!(then("\r\x1b[K\x1b8"), before);
+        assert_eq!(then("\x1b]2;title\x07\x1b[1;1H\x1b[31mhello\x1b[2;1H"), before);
+        // The same screen again, but further on.
+        let same = then("\x1b[H\x1b[Jx\r\nx\r\nx");
+        assert_ne!(then("\r\nx"), same);
     }
 }

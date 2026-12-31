@@ -22,6 +22,9 @@ const SAVE_SCREEN_EVERY: Duration = Duration::from_secs(60);
 /// A shell that ended this recently may have been killed by the same shutdown
 /// that is about to stop the daemon, and should then be restored.
 const EXIT_SETTLES: Duration = Duration::from_secs(10);
+/// What a restored session shows this soon is the old programs coming back,
+/// and nothing new to read.
+const RESTORE_SETTLES: Duration = Duration::from_secs(30);
 
 /// The tail of an endless byte stream, addressed by absolute offset.
 #[derive(Default)]
@@ -70,8 +73,11 @@ pub struct State {
     pub clients: HashMap<u64, Client>,
     pub attached: u32,
     attention: bool,
-    /// There was output since a client last showed it.
-    pub unread: bool,
+    /// The screen's fingerprint when a client last showed it. `None` if it was
+    /// unread before a restart, and still is.
+    seen: Option<u64>,
+    /// Set in a restored session that had been read.
+    restored_at: Option<Instant>,
     active: Instant,
     /// Absent if the program had ended before the daemon started.
     master: Option<Box<dyn MasterPty + Send>>,
@@ -164,6 +170,8 @@ impl Session {
         s.set_info(saved.term.clone());
         s.process(screen, &mut vec![]);
         s.take_attention();
+        let seen = (!saved.unread).then(|| s.fingerprint());
+        let restored = saved.log_start > 0;
         let (input, input_rx) = std::sync::mpsc::channel();
         let session = Session {
             id,
@@ -178,7 +186,8 @@ impl Session {
                 clients: HashMap::new(),
                 attached: 0,
                 attention: false,
-                unread: saved.unread,
+                seen,
+                restored_at: (restored && !saved.unread).then(Instant::now),
                 active: Instant::now(),
                 master,
                 cwd: saved.cwd,
@@ -319,7 +328,7 @@ impl Session {
             exited: st.exited.filter(|_| settled),
             running: st.running.clone(),
             log_start: self.log_start,
-            unread: st.unread,
+            unread: st.unread(),
         };
         let new_state = st.on_disk.saved.as_ref() != Some(&now);
         let log_end = st.log.end();
@@ -357,7 +366,9 @@ impl Session {
         st.screen.process(data, &mut out);
         st.log.push(&out);
         st.active = Instant::now();
-        st.unread |= st.attached == 0 && !out.is_empty();
+        if st.restored_at.is_some_and(|t| t.elapsed() < RESTORE_SETTLES) {
+            st.mark_read();
+        }
         if st.screen.take_attention() && st.attached == 0 {
             st.attention = true;
         }
@@ -423,7 +434,7 @@ impl Session {
             attached: st.attached,
             attention: st.attention,
             exited: st.exited,
-            unread: st.unread,
+            unread: st.unread(),
         }
     }
 }
@@ -439,9 +450,18 @@ impl State {
         }
     }
 
+    /// Whether there is something on the screen that no client has shown.
+    pub fn unread(&self) -> bool {
+        self.attached == 0 && self.seen != Some(self.screen.fingerprint())
+    }
+
+    pub fn mark_read(&mut self) {
+        self.seen = Some(self.screen.fingerprint());
+    }
+
     pub fn seen(&mut self, term: TermInfo) {
         self.attention = false;
-        self.unread = false;
+        self.mark_read();
         self.term = term.clone().sanitized();
         self.screen.set_info(term);
     }

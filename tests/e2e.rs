@@ -521,13 +521,18 @@ fn unread_output_shows_in_bold_in_the_picker() {
     // Look at the first one, and leave something to happen later.
     t.send("gj\r");
     sleep(1500);
-    t.send("clear; read -t 5; echo later\r");
+    t.send(
+        "clear; sleep 4; printf check''ing; sleep 3; printf '\\r\\033[K'; sleep 3; echo later; sleep 1000\r",
+    );
     sleep(500);
     t.send("\x1cd");
     t.wait_text("enter attach");
     // Selected, but read.
     until(&t, "alpha", false);
     assert!(bold(&t, "beta"));
+    // Something that comes and goes leaves nothing to read.
+    until(&t, "alpha", true);
+    until(&t, "alpha", false);
     until(&t, "alpha", true);
 
     // Read once it is attached again.
@@ -536,6 +541,14 @@ fn unread_output_shows_in_bold_in_the_picker() {
     t.send("\x1cd");
     t.wait_text("enter attach");
     until(&t, "alpha", false);
+
+    // A restart makes nothing new to read, nor forgets what there was.
+    let old = w.daemon();
+    w.ok(&["shutdown"]);
+    sleep(8000);
+    assert_ne!(w.daemon(), old);
+    t.wait_text("enter attach");
+    assert!(!bold(&t, "alpha") && bold(&t, "beta"));
 }
 
 #[test]

@@ -136,7 +136,7 @@ pub struct SessionInfo {
     pub attached: u32,
     pub attention: bool,
     pub exited: Option<i32>,
-    /// There was output since a client last showed it. Travels separately, in
+    /// It shows something that no client has shown yet. Travels separately, in
     /// `Reply::Listed`; always false from daemons before version 4.
     #[serde(skip)]
     pub unread: bool,

@@ -316,22 +316,11 @@ fn auto_name(all: &HashMap<SessionId, Arc<Session>>, command: &str) -> String {
 }
 
 /// Counts an attached client for as long as it exists.
-struct Presence {
-    session: Arc<Session>,
-    /// Output the client has confirmed.
-    acked: u64,
-    /// It left on purpose, having seen what there was.
-    detached: bool,
-}
+struct Presence(Arc<Session>);
 
 impl Drop for Presence {
     fn drop(&mut self) {
-        let mut st = self.session.lock();
-        st.attached -= 1;
-        // What was sent into a dead connection was not read.
-        if !self.detached && st.attached == 0 && self.acked < st.log.end() {
-            st.unread = true;
-        }
+        self.0.lock().attached -= 1;
     }
 }
 
@@ -343,15 +332,15 @@ impl Daemon {
         // Next output byte to send; `None` when only a snapshot will do.
         let mut cursor;
         let mut name;
-        let mut presence;
+        let _presence;
         {
             let mut st = s.lock();
             let input_offset = st.claim(a.client, me, a.input_base);
             st.attached += 1;
+            _presence = Presence(s.clone());
             st.seen(a.term);
             st.resize(size);
             cursor = a.resume.filter(|&o| st.log.holds(o));
-            presence = Presence { session: s.clone(), acked: cursor.unwrap_or(0), detached: false };
             name = st.name.clone();
             if version >= 2 {
                 conn.tx.send(Reply::Instance(s.instance))?;
@@ -360,6 +349,7 @@ impl Daemon {
         }
         // Any earlier connection of this client should notice it was replaced.
         s.notify();
+        let mut acked = cursor.unwrap_or(0);
         let mut last_heard = Instant::now();
         let mut told_exit = false;
 
@@ -388,7 +378,7 @@ impl Daemon {
                             conn.tx.send(Reply::Snapshot { offset, data: p.to_vec(), done })?;
                         }
                         cursor = Some(offset);
-                        presence.acked = offset;
+                        acked = offset;
                     }
                     Some((at, data)) => {
                         if data.is_empty() {
@@ -400,7 +390,7 @@ impl Daemon {
                             }
                             break;
                         }
-                        if at - presence.acked >= WINDOW {
+                        if at - acked >= WINDOW {
                             break;
                         }
                         cursor = Some(at + data.len() as u64);
@@ -418,7 +408,7 @@ impl Daemon {
                     match req {
                         None => return Ok(()),
                         Some(Request::Detach) => {
-                            presence.detached = true;
+                            s.lock().mark_read();
                             return Ok(());
                         }
                         Some(Request::Input { offset, data }) => {
@@ -434,7 +424,12 @@ impl Daemon {
                             conn.tx.send(Reply::InputAck { offset: upto })?;
                         }
                         Some(Request::OutputAck { offset }) => {
-                            presence.acked = presence.acked.max(offset).min(cursor.unwrap_or(0));
+                            acked = acked.max(offset).min(cursor.unwrap_or(0));
+                            // If the connection dies, what comes after this is unread.
+                            let mut st = s.lock();
+                            if acked == st.log.end() {
+                                st.mark_read();
+                            }
                         }
                         Some(Request::Resize(new)) => {
                             size = new;
