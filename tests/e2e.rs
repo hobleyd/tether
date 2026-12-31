@@ -6,6 +6,7 @@ use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Config;
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
@@ -482,6 +483,59 @@ fn list_create_rename_and_end_from_the_picker() {
     t.send("q");
     sleep(500);
     assert!(t.child.try_wait().unwrap().is_some(), "q did not quit");
+}
+
+#[test]
+fn unread_output_shows_in_bold_in_the_picker() {
+    let w = World::new();
+    // Whether the name, which is followed by its directory, is bold.
+    let bold = |t: &Terminal, name: &str| {
+        let row = t.lines().iter().rposition(|l| l.trim_start().starts_with(name)).expect("not in the list");
+        let term = t.term.lock().unwrap();
+        let g = term.grid();
+        let line = Line(row as i32 - g.history_size() as i32);
+        (0..80)
+            .find(|&c| g[line][Column(c)].c != ' ')
+            .is_some_and(|c| g[line][Column(c)].flags.contains(Flags::BOLD))
+    };
+    let until = |t: &Terminal, name: &str, want: bool| {
+        let start = Instant::now();
+        while bold(t, name) != want {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{name}: bold is not {want}:\n{}",
+                t.lines().join("\n")
+            );
+            sleep(50);
+        }
+    };
+    w.ok(&["new", "-d", "-n", "alpha"]);
+    w.ok(&["new", "-d", "-n", "beta"]);
+    sleep(1000);
+    let mut t = w.terminal(&[]);
+    t.wait_text("beta");
+    // Never looked at, and their prompts are output.
+    until(&t, "alpha", true);
+    until(&t, "beta", true);
+
+    // Look at the first one, and leave something to happen later.
+    t.send("gj\r");
+    sleep(1500);
+    t.send("clear; read -t 5; echo later\r");
+    sleep(500);
+    t.send("\x1cd");
+    t.wait_text("enter attach");
+    // Selected, but read.
+    until(&t, "alpha", false);
+    assert!(bold(&t, "beta"));
+    until(&t, "alpha", true);
+
+    // Read once it is attached again.
+    t.send("\r");
+    t.wait_text("later");
+    t.send("\x1cd");
+    t.wait_text("enter attach");
+    until(&t, "alpha", false);
 }
 
 #[test]

@@ -411,7 +411,7 @@ impl Picker {
             })
         });
         self.list.select(Some(index));
-        let list = List::new(items).highlight_style(Style::new().bg(Color::Indexed(238)).bold());
+        let list = List::new(items).highlight_style(Style::new().bg(Color::Indexed(238)));
         f.render_stateful_widget(list, body, &mut self.list);
 
         let footer = match &self.notice {
@@ -534,7 +534,8 @@ fn session_line(s: &SessionInfo, online: bool, name_width: usize, width: usize) 
         None if s.attached > 0 => right.green(),
         None => right.dark_gray(),
     };
-    let line = Line::from(vec![mark, name.into(), "  ".into(), what.dark_gray(), "  ".into(), right]);
+    let name = if s.unread { name.bold() } else { name.into() };
+    let line = Line::from(vec![mark, name, "  ".into(), what.dark_gray(), "  ".into(), right]);
     if online { line } else { line.dim() }
 }
 

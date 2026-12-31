@@ -26,6 +26,7 @@ struct Row {
     title: String,
     detail: String,
     tint: Option<(u8, u8, u8)>,
+    bold: bool,
     kind: RowKind,
 }
 
@@ -197,6 +198,12 @@ impl ListController {
         #[allow(deprecated)]
         if let (Some(title), Some(detail)) = (cell.textLabel(), cell.detailTextLabel()) {
             title.setText(Some(&ns(&row.title)));
+            // Always set, as cells are reused.
+            let size = UIFont::labelFontSize();
+            let font =
+                if row.bold { UIFont::boldSystemFontOfSize(size) } else { UIFont::systemFontOfSize(size) };
+            // SAFETY: a plain property, given a font.
+            unsafe { title.setFont(Some(&font)) };
             text_color(&title, &row.tint.map_or_else(UIColor::labelColor, color));
             detail.setText(Some(&ns(&row.detail)));
             text_color(&detail, &UIColor::secondaryLabelColor());
@@ -316,6 +323,7 @@ impl ListController {
             title: n.name.clone(),
             detail: format!("Tap to add, as {}", n.user),
             tint: Some((0x6c, 0xae, 0xf5)),
+            bold: false,
             kind: RowKind::Found(n),
         };
         (!all.is_empty()).then(|| Section { server: String::new(), rows: all.into_iter().map(row).collect() })
@@ -557,7 +565,13 @@ fn section(h: &Host) -> Section {
     let v = h.view();
     let mut rows = vec![];
     let mut status = |title: &str, detail: String, tint| {
-        rows.push(Row { title: title.into(), detail, tint, kind: RowKind::Status(v.status.clone()) });
+        rows.push(Row {
+            title: title.into(),
+            detail,
+            tint,
+            bold: false,
+            kind: RowKind::Status(v.status.clone()),
+        });
     };
     match &v.status {
         Status::Online => {}
@@ -579,6 +593,7 @@ fn section(h: &Host) -> Section {
             title: format!("{}{}", if s.attention { "◆ " } else { "" }, clean(&s.name, 64)),
             detail: if what.is_empty() { state } else { format!("{state} · {what}") },
             tint: s.attention.then_some(AMBER),
+            bold: s.unread,
             kind: RowKind::Session(s.id),
         });
     }
@@ -587,6 +602,7 @@ fn section(h: &Host) -> Section {
             title: "New session".into(),
             detail: String::new(),
             tint: Some((0x6c, 0xae, 0xf5)),
+            bold: false,
             kind: RowKind::New,
         });
     }

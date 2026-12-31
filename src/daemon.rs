@@ -236,7 +236,13 @@ impl Daemon {
                 return std::future::pending().await;
             }
             let reply = self.handle(req).unwrap_or_else(|e| Reply::Error(format!("{e:#}")));
-            conn.tx.send(reply)?;
+            conn.tx.send(match reply {
+                Reply::Sessions(sessions) if version >= 4 => {
+                    let unread = sessions.iter().filter(|s| s.unread).map(|s| s.id).collect();
+                    Reply::Listed { sessions, unread }
+                }
+                reply => reply,
+            })?;
         }
         Ok(())
     }
@@ -310,11 +316,22 @@ fn auto_name(all: &HashMap<SessionId, Arc<Session>>, command: &str) -> String {
 }
 
 /// Counts an attached client for as long as it exists.
-struct Presence(Arc<Session>);
+struct Presence {
+    session: Arc<Session>,
+    /// Output the client has confirmed.
+    acked: u64,
+    /// It left on purpose, having seen what there was.
+    detached: bool,
+}
 
 impl Drop for Presence {
     fn drop(&mut self) {
-        self.0.lock().attached -= 1;
+        let mut st = self.session.lock();
+        st.attached -= 1;
+        // What was sent into a dead connection was not read.
+        if !self.detached && st.attached == 0 && self.acked < st.log.end() {
+            st.unread = true;
+        }
     }
 }
 
@@ -326,15 +343,15 @@ impl Daemon {
         // Next output byte to send; `None` when only a snapshot will do.
         let mut cursor;
         let mut name;
-        let _presence;
+        let mut presence;
         {
             let mut st = s.lock();
             let input_offset = st.claim(a.client, me, a.input_base);
             st.attached += 1;
-            _presence = Presence(s.clone());
             st.seen(a.term);
             st.resize(size);
             cursor = a.resume.filter(|&o| st.log.holds(o));
+            presence = Presence { session: s.clone(), acked: cursor.unwrap_or(0), detached: false };
             name = st.name.clone();
             if version >= 2 {
                 conn.tx.send(Reply::Instance(s.instance))?;
@@ -343,7 +360,6 @@ impl Daemon {
         }
         // Any earlier connection of this client should notice it was replaced.
         s.notify();
-        let mut acked = cursor.unwrap_or(0);
         let mut last_heard = Instant::now();
         let mut told_exit = false;
 
@@ -372,7 +388,7 @@ impl Daemon {
                             conn.tx.send(Reply::Snapshot { offset, data: p.to_vec(), done })?;
                         }
                         cursor = Some(offset);
-                        acked = offset;
+                        presence.acked = offset;
                     }
                     Some((at, data)) => {
                         if data.is_empty() {
@@ -384,7 +400,7 @@ impl Daemon {
                             }
                             break;
                         }
-                        if at - acked >= WINDOW {
+                        if at - presence.acked >= WINDOW {
                             break;
                         }
                         cursor = Some(at + data.len() as u64);
@@ -400,7 +416,11 @@ impl Daemon {
                 req = conn.rx.recv(), if !busy => {
                     last_heard = Instant::now();
                     match req {
-                        None | Some(Request::Detach) => return Ok(()),
+                        None => return Ok(()),
+                        Some(Request::Detach) => {
+                            presence.detached = true;
+                            return Ok(());
+                        }
                         Some(Request::Input { offset, data }) => {
                             let mut st = s.lock();
                             let data = st.accept_input(a.client, offset, data)?;
@@ -414,7 +434,7 @@ impl Daemon {
                             conn.tx.send(Reply::InputAck { offset: upto })?;
                         }
                         Some(Request::OutputAck { offset }) => {
-                            acked = acked.max(offset).min(cursor.unwrap_or(0));
+                            presence.acked = presence.acked.max(offset).min(cursor.unwrap_or(0));
                         }
                         Some(Request::Resize(new)) => {
                             size = new;

@@ -25,6 +25,8 @@ pub struct Saved {
     pub running: Option<Running>,
     /// Where this instance's output offsets started.
     pub log_start: u64,
+    #[serde(default)]
+    pub unread: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]

@@ -70,6 +70,8 @@ pub struct State {
     pub clients: HashMap<u64, Client>,
     pub attached: u32,
     attention: bool,
+    /// There was output since a client last showed it.
+    pub unread: bool,
     active: Instant,
     /// Absent if the program had ended before the daemon started.
     master: Option<Box<dyn MasterPty + Send>>,
@@ -129,6 +131,7 @@ impl Session {
             exited: None,
             running: None,
             log_start: 0,
+            unread: false,
         };
         Session::start(id, saved, &[], typed)
     }
@@ -175,6 +178,7 @@ impl Session {
                 clients: HashMap::new(),
                 attached: 0,
                 attention: false,
+                unread: saved.unread,
                 active: Instant::now(),
                 master,
                 cwd: saved.cwd,
@@ -315,6 +319,7 @@ impl Session {
             exited: st.exited.filter(|_| settled),
             running: st.running.clone(),
             log_start: self.log_start,
+            unread: st.unread,
         };
         let new_state = st.on_disk.saved.as_ref() != Some(&now);
         let log_end = st.log.end();
@@ -352,6 +357,7 @@ impl Session {
         st.screen.process(data, &mut out);
         st.log.push(&out);
         st.active = Instant::now();
+        st.unread |= st.attached == 0 && !out.is_empty();
         if st.screen.take_attention() && st.attached == 0 {
             st.attention = true;
         }
@@ -417,6 +423,7 @@ impl Session {
             attached: st.attached,
             attention: st.attention,
             exited: st.exited,
+            unread: st.unread,
         }
     }
 }
@@ -434,6 +441,7 @@ impl State {
 
     pub fn seen(&mut self, term: TermInfo) {
         self.attention = false;
+        self.unread = false;
         self.term = term.clone().sanitized();
         self.screen.set_info(term);
     }

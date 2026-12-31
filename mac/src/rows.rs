@@ -21,6 +21,7 @@ pub enum Kind {
         name: String,
         detail: String,
         attention: bool,
+        unread: bool,
         stale: bool,
     },
     /// Why there is nothing to see. `retry`: clicking it tries again.
@@ -64,6 +65,7 @@ pub fn rows(server: &str, v: &View) -> Vec<Row> {
             name: clean(&s.name, 64),
             detail: detail(s),
             attention: s.attention,
+            unread: s.unread,
             stale,
         })
     }));
@@ -134,6 +136,7 @@ mod tests {
             attached: 0,
             attention,
             exited: None,
+            unread: false,
         }
     }
 

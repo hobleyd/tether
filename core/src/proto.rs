@@ -10,9 +10,10 @@ use tokio::task::JoinHandle;
 
 /// Bump on any change to the messages below. To stay compatible, only add
 /// variants, at the end, and send them only to peers that know them.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// Oldest version still spoken. 2 added `Reply::Instance`. Since 3,
-/// `Request::Shutdown` keeps the sessions for the next daemon.
+/// `Request::Shutdown` keeps the sessions for the next daemon. 4 added
+/// `Reply::Listed`.
 pub const MIN_VERSION: u32 = 1;
 /// Printed by `tether proxy` so the client can skip login banners.
 pub const MAGIC: &[u8] = b"\n\0tether-proxy\0\n";
@@ -116,6 +117,12 @@ pub enum Reply {
     /// Sent before `Attached`. Changes when the session is restored after a
     /// restart: its programs are new ones, so older input is not for them.
     Instance(u64),
+    /// Instead of `Sessions`, since a `SessionInfo` cannot grow: also which of
+    /// them are `unread`. `Conn::call` turns it into `Sessions`.
+    Listed {
+        sessions: Vec<SessionInfo>,
+        unread: Vec<SessionId>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +136,10 @@ pub struct SessionInfo {
     pub attached: u32,
     pub attention: bool,
     pub exited: Option<i32>,
+    /// There was output since a client last showed it. Travels separately, in
+    /// `Reply::Listed`; always false from daemons before version 4.
+    #[serde(skip)]
+    pub unread: bool,
 }
 
 /// A connection with its own reader and writer tasks, so neither direction can
@@ -228,6 +239,10 @@ impl Conn {
     pub async fn call(&mut self, req: Request) -> Result<Reply> {
         self.link.tx.send(req).map_err(|_| anyhow!("connection lost"))?;
         match tokio::time::timeout(Duration::from_secs(12), self.link.rx.recv()).await {
+            Ok(Some(Reply::Listed { mut sessions, unread })) => {
+                sessions.iter_mut().for_each(|s| s.unread = unread.contains(&s.id));
+                Ok(Reply::Sessions(sessions))
+            }
             Ok(Some(r)) => Ok(r),
             Ok(None) => bail!("connection lost"),
             Err(_) => bail!("server is not responding"),

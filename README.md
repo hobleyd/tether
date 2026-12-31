@@ -34,7 +34,7 @@ Run `tether`. You see every server with its sessions.
 | `q` | quit |
 
 A yellow `◆` marks a session that rang the bell or sent a notification while
-nobody was attached.
+nobody was attached. A name in bold has output you have not seen yet.
 
 Inside a session everything goes to the program except `Ctrl-\`, which opens a menu:
 

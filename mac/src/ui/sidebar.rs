@@ -77,13 +77,15 @@ pub fn view(mtm: MainThreadMarker, row: &Row, width: f64, target: &AnyObject) ->
             label(&n.name, 20.0, 18.0, &NSFont::systemFontOfSize(13.0), &NSColor::linkColor());
             label(&format!("Click to add, as {}", n.user), 4.0, 15.0, &small, &grey);
         }
-        Kind::Session { name, detail, attention, stale, .. } => {
+        Kind::Session { name, detail, attention, unread, stale, .. } => {
             let (name, colour) = match (attention, stale) {
                 (true, _) => (format!("◆ {name}"), amber.clone()),
                 (false, true) => (name.clone(), grey.clone()),
                 (false, false) => (name.clone(), NSColor::labelColor()),
             };
-            let l = label(&name, 20.0, 18.0, &NSFont::systemFontOfSize(13.0), &colour);
+            let font =
+                if *unread { NSFont::boldSystemFontOfSize(13.0) } else { NSFont::systemFontOfSize(13.0) };
+            let l = label(&name, 20.0, 18.0, &font, &colour);
             l.setFrame(rect(2.0, 20.0, width - 8.0 - BUTTON, 18.0));
             label(detail, 4.0, 15.0, &small, &grey);
             let end = button(mtm, "xmark.circle", "End session", sel!(endButton:), target);
