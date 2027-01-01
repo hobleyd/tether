@@ -119,11 +119,11 @@ pub struct Session {
 
 impl Session {
     pub fn spawn(id: SessionId, name: String, req: NewSession) -> Result<Arc<Session>> {
-        let cwd = expand_dir(&req.cwd, &paths::account().home)?;
         let command = req.command.trim().to_owned();
         if command.chars().any(char::is_control) {
             bail!("the command must be a single line");
         }
+        let cwd = ensure_dir(&req.cwd, &paths::account().home)?;
         // Typed rather than run directly, so the session returns to a normal
         // prompt when the command ends.
         let typed = (!command.is_empty()).then(|| Typed { text: command.clone(), run: true });
@@ -501,19 +501,21 @@ fn pty_size(s: Size) -> PtySize {
     PtySize { rows: s.rows, cols: s.cols, pixel_width: 0, pixel_height: 0 }
 }
 
-fn expand_dir(dir: &str, home: &str) -> Result<String> {
+/// The full path of the directory to start in, which is created if missing.
+fn ensure_dir(dir: &str, home: &str) -> Result<String> {
     let dir = dir.trim();
     let path = match dir {
         "" | "~" => home.to_owned(),
         _ => match dir.strip_prefix("~/") {
             Some(rest) => format!("{home}/{rest}"),
             None if dir.starts_with('/') => dir.to_owned(),
+            // Another user's home, as a shell would read it. Not a name to create.
+            None if dir.starts_with('~') => bail!("only your own home can be written as ~"),
             None => format!("{home}/{dir}"),
         },
     };
-    if !std::path::Path::new(&path).is_dir() {
-        bail!("no such directory: {}", clean(&path, 200));
-    }
+    std::fs::create_dir_all(&path)
+        .with_context(|| format!("cannot create directory {}", clean(&path, 200)))?;
     Ok(path)
 }
 
@@ -548,6 +550,21 @@ fn set_env(cmd: &mut CommandBuilder, acc: &paths::Account, name: &str, id: u64, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_directories_are_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        for (dir, want) in [("", ""), ("~", ""), ("~/a/b", "/a/b"), ("c/d", "/c/d"), ("~/a/b", "/a/b")] {
+            let path = ensure_dir(dir, home).unwrap();
+            assert_eq!(path, format!("{home}{want}"));
+            assert!(std::path::Path::new(&path).is_dir());
+        }
+        assert!(ensure_dir("~other/x", home).is_err());
+        std::fs::write(tmp.path().join("file"), "").unwrap();
+        assert!(ensure_dir("file", home).is_err());
+        assert!(ensure_dir("file/x", home).is_err());
+    }
 
     #[test]
     fn log_keeps_absolute_offsets() {

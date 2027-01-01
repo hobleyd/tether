@@ -591,7 +591,12 @@ fn names_are_unique_and_errors_are_reported() {
     let list = w.ok(&["ls"]);
     assert!(list.contains("local:a") && list.contains("far:a") && !list.contains(":b"));
     assert!(!w.run(&["attach", "nope"]).status.success());
-    assert!(!w.run(&["new", "-d", "-C", "/no/such/dir"]).status.success());
+    // A missing directory is created, unless something is in the way.
+    let dir = w.path("new/dir");
+    w.ok(&["new", "-d", "-n", "made", "-C", dir.to_str().unwrap()]);
+    assert!(dir.is_dir());
+    let blocked = w.path("config.toml").join("dir");
+    assert!(!w.run(&["new", "-d", "-C", blocked.to_str().unwrap()]).status.success());
 }
 
 /// Run with `cargo test -- --ignored`. It needs a network that carries

@@ -54,6 +54,8 @@ tether new devbox --name api -C ~/src/api --run claude
 tether attach devbox:api
 ```
 
+A new session's directory is created if it does not exist.
+
 ## Servers without a fixed address
 
 A server can announce itself on the local network, so that it needs neither a DNS

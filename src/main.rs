@@ -47,7 +47,7 @@ enum Cmd {
         server: String,
         #[arg(short, long, default_value = "")]
         name: String,
-        /// Working directory on the server
+        /// Working directory on the server, created if missing
         #[arg(short = 'C', long, default_value = "")]
         dir: String,
         /// Command to type into the new shell, e.g. claude
