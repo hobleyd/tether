@@ -261,7 +261,12 @@ define_class!(
         #[unsafe(method(rowClicked:))]
         fn row_clicked(&self, _: Option<&AnyObject>) {
             let p = self.parts();
-            let Some(row) = self.row(p.table.clickedRow()) else { return };
+            let Some(row) = self.row(p.table.clickedRow()) else {
+                // Opening a session can reload the list before the mouse
+                // button is released, and the table then forgets the row.
+                p.window.makeFirstResponder(Some(&p.term));
+                return;
+            };
             match (&row.kind, row.session()) {
                 (rows::Kind::Note { retry: true, .. }, _) => self.reach(&row.server),
                 (rows::Kind::Add, _) => self.ask_for_session(&row.server),
@@ -636,6 +641,8 @@ impl Controller {
         table.setHeaderView(None);
         table.setStyle(NSTableViewStyle::SourceList);
         table.setAccessibilityLabel(Some(&ns("Sessions")));
+        // Typing always goes to the terminal, also right after a click here.
+        table.setRefusesFirstResponder(true);
         let menu = NSMenu::new(mtm);
         menu.setDelegate(Some(ProtocolObject::from_ref(self)));
         // SAFETY: the controller implements these protocols and the action, and
