@@ -275,7 +275,7 @@ impl Picker {
             purpose: Purpose::NewSession(server),
             focus: 0,
             fields: vec![
-                field("Name", "chosen from the command", ""),
+                field("Name", "same as the directory", ""),
                 field("Directory", "~", ""),
                 field("Run", "just a shell, or e.g. claude", ""),
             ],

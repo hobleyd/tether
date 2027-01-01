@@ -54,7 +54,8 @@ tether new devbox --name api -C ~/src/api --run claude
 tether attach devbox:api
 ```
 
-A new session's directory is created if it does not exist.
+A new session's directory is created if it does not exist. Without a name, the session
+gets that of its directory, or of its command if it starts in your home directory.
 
 ## Servers without a fixed address
 

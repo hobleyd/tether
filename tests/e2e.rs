@@ -595,6 +595,8 @@ fn names_are_unique_and_errors_are_reported() {
     let dir = w.path("new/dir");
     w.ok(&["new", "-d", "-n", "made", "-C", dir.to_str().unwrap()]);
     assert!(dir.is_dir());
+    // Without a name, a session gets that of its directory.
+    assert_eq!(w.ok(&["new", "-d", "-C", dir.to_str().unwrap(), "-r", "true"]), "local:dir\n");
     let blocked = w.path("config.toml").join("dir");
     assert!(!w.run(&["new", "-d", "-C", blocked.to_str().unwrap()]).status.success());
 }

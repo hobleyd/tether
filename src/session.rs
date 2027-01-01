@@ -501,10 +501,10 @@ fn pty_size(s: Size) -> PtySize {
     PtySize { rows: s.rows, cols: s.cols, pixel_width: 0, pixel_height: 0 }
 }
 
-/// The full path of the directory to start in, which is created if missing.
-fn ensure_dir(dir: &str, home: &str) -> Result<String> {
+/// The full path of a directory as the user wrote it.
+pub fn expand_dir(dir: &str, home: &str) -> Result<String> {
     let dir = dir.trim();
-    let path = match dir {
+    Ok(match dir {
         "" | "~" => home.to_owned(),
         _ => match dir.strip_prefix("~/") {
             Some(rest) => format!("{home}/{rest}"),
@@ -513,7 +513,12 @@ fn ensure_dir(dir: &str, home: &str) -> Result<String> {
             None if dir.starts_with('~') => bail!("only your own home can be written as ~"),
             None => format!("{home}/{dir}"),
         },
-    };
+    })
+}
+
+/// The full path of the directory to start in, which is created if missing.
+fn ensure_dir(dir: &str, home: &str) -> Result<String> {
+    let path = expand_dir(dir, home)?;
     std::fs::create_dir_all(&path)
         .with_context(|| format!("cannot create directory {}", clean(&path, 200)))?;
     Ok(path)

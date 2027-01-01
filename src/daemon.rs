@@ -5,12 +5,13 @@ use crate::config::Config;
 use crate::paths;
 use crate::proto::*;
 use crate::screen::clean;
-use crate::session::Session;
+use crate::session::{Session, expand_dir};
 use crate::store;
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -263,7 +264,7 @@ impl Daemon {
             Request::Create(req) => {
                 let mut sessions = self.sessions.lock().unwrap();
                 let name = if req.name.trim().is_empty() {
-                    auto_name(&sessions, &req.command)
+                    auto_name(&sessions, &default_name(&req, &paths::account().home)?)
                 } else {
                     check_name(&sessions, &req.name, None)?
                 };
@@ -306,11 +307,23 @@ fn check_name(all: &HashMap<SessionId, Arc<Session>>, name: &str, me: Option<Ses
     Ok(name)
 }
 
-fn auto_name(all: &HashMap<SessionId, Arc<Session>>, command: &str) -> String {
-    let word = command.split_whitespace().next().unwrap_or("shell");
-    let base = clean(word.rsplit('/').next().unwrap_or(word), 40);
+/// The directory's name, or the command's for a session in the home directory,
+/// which says nothing about it.
+fn default_name(req: &NewSession, home: &str) -> Result<String> {
+    let dir = PathBuf::from(expand_dir(&req.cwd, home)?);
+    if dir != Path::new(home)
+        && let Some(name) = dir.file_name()
+    {
+        return Ok(clean(&name.to_string_lossy(), 40));
+    }
+    let word = req.command.split_whitespace().next().unwrap_or("shell");
+    Ok(clean(word.rsplit('/').next().unwrap_or(word), 40))
+}
+
+/// `base`, with a number if that is taken.
+fn auto_name(all: &HashMap<SessionId, Arc<Session>>, base: &str) -> String {
     (1..)
-        .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
+        .map(|n| if n == 1 { base.to_owned() } else { format!("{base}-{n}") })
         .find_map(|n| check_name(all, &n, None).ok())
         .unwrap()
 }
@@ -447,5 +460,27 @@ impl Daemon {
                 _ = tokio::time::sleep_until(last_heard + IDLE_LIMIT), if !busy => return Ok(()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sessions_are_named_after_their_directory() {
+        let name = |cwd: &str, command: &str| {
+            let (cwd, command) = (cwd.into(), command.into());
+            let size = crate::screen::Size { rows: 24, cols: 80 };
+            let req =
+                NewSession { name: "".into(), cwd, command, env: vec![], size, term: Default::default() };
+            default_name(&req, "/home/me").unwrap()
+        };
+        assert_eq!(name("~/src/api", "claude"), "api");
+        assert_eq!(name("src/api/", ""), "api");
+        for home in ["", "~", "~/", "/home/me/"] {
+            assert_eq!(name(home, "/usr/bin/claude -c"), "claude");
+        }
+        assert_eq!(name("/", ""), "shell");
     }
 }

@@ -950,7 +950,7 @@ impl Controller {
             Field { kind: Kind::Choice(names, at), ..Field::new("Server", "") },
             Field::new("Run", "just a shell, or e.g. claude"),
             Field::new("Directory", "~"),
-            Field::new("Name", "chosen from the command"),
+            Field::new("Name", "same as the directory"),
         ];
         let Some(v) = prompt(self.mtm(), "New session", "", fields, "Start") else { return };
         let v: Vec<String> = v.iter().map(|s| s.trim().to_owned()).collect();
