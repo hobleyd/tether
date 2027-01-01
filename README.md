@@ -35,6 +35,7 @@ Run `tether`. You see every server with its sessions.
 
 A yellow `◆` marks a session that rang the bell or sent a notification while
 nobody was attached. A name in bold italics shows something you have not seen yet.
+Changes below the line you type on, such as in a status line, do not count.
 
 Inside a session everything goes to the program except `Ctrl-\`, which opens a menu:
 

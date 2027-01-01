@@ -88,6 +88,9 @@ impl EventListener for Replies {
     }
 }
 
+/// The most rows below the cursor that are taken for a footer.
+const FOOTER_ROWS: usize = 6;
+
 /// State the emulator does not expose, recorded as sequences pass by.
 #[derive(Default)]
 struct Tracked {
@@ -174,13 +177,17 @@ impl Screen {
         self.inner.term.grid()
     }
     /// Changes with the text there is to read, but not with colours, the cursor
-    /// or what was shown and then erased. Only comparable within a process.
+    /// or what was shown and then erased. Nor with a footer below the line being
+    /// typed on, where programs show clocks, limits and hints that change by
+    /// themselves. Only comparable within a process.
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let g = self.grid();
         let mut h = DefaultHasher::new();
         g.history_size().hash(&mut h);
-        for l in 0..g.screen_lines() {
+        let typing = g.cursor.point.line.0.max(0) as usize + 1;
+        let footer = self.mode().contains(TermMode::SHOW_CURSOR) && g.screen_lines() <= typing + FOOTER_ROWS;
+        for l in 0..if footer { typing } else { g.screen_lines() } {
             for c in 0..g.columns() {
                 g[Line(l as i32)][Column(c)].c.hash(&mut h);
             }
@@ -946,5 +953,25 @@ mod tests {
         // The same screen again, but further on.
         let same = then("\x1b[H\x1b[Jx\r\nx\r\nx");
         assert_ne!(then("\r\nx"), same);
+    }
+
+    #[test]
+    fn fingerprint_ignores_a_footer_that_changes_by_itself() {
+        let mut s = Screen::new(Size { cols: 20, rows: 12 }, true);
+        let mut then = |data: &str| {
+            s.process(data.as_bytes(), &mut vec![]);
+            s.fingerprint()
+        };
+        let before = then("\x1b[?1049h\x1b[Hreply\x1b[11;1H5h:90% 7d:55%\x1b[10;1H> ");
+        assert_eq!(then("\x1b[11;1H\x1b[K7d:55%\x1b[10;3H"), before);
+        // What is above or on the line itself counts.
+        assert_ne!(then("\x1b[2;1Hanother\x1b[10;3H"), before);
+        let asked = then("\x1b[10;1HAllow?");
+        assert_ne!(asked, then("\x1b[10;1H>     "));
+        // Without a line to type on, or with much below it, all of it counts.
+        let hidden = then("\x1b[?25l");
+        assert_ne!(then("\x1b[11;1Hdone\x1b[10;3H"), hidden);
+        let top = then("\x1b[?25h\x1b[1;1H");
+        assert_ne!(then("\x1b[11;1Hmore\x1b[1;1H"), top);
     }
 }
