@@ -140,13 +140,6 @@ jobs:
         working-directory: /
         run: sudo xcode-select -s /Applications/Xcode_27.2.app && xcodebuild -version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Its first minutes are slow, so let it settle while the app is built.
-      - name: Boot the simulator
-        run: |
-          set -euo pipefail
-          sim=$(xcrun simctl list devices available | grep -E 'iPhone' | grep -Eo '[0-9A-F-]{36}' | head -1)
-          echo "sim=$sim" >> "$GITHUB_ENV"
-          xcrun simctl boot "$sim"
       - name: Install build tools
         run: |
           brew install xcodegen
@@ -159,7 +152,10 @@ jobs:
           -project Tether.xcodeproj -scheme Tether -configuration Release
           -destination 'generic/platform=iOS' -derivedDataPath build/device
           CODE_SIGNING_ALLOWED=NO
+      # Last, because a running simulator slows everything else to a crawl.
+      # A step that runs out of time keeps its log; a whole job does not.
       - name: Start it in the simulator
+        timeout-minutes: 32
         run: |
           set -euo pipefail
           # Run a command for at most $1 seconds, twice if need be, and say how
@@ -174,10 +170,18 @@ jobs:
             done
             return 1
           }
+          # What keeps the machine busy. The first sample has no CPU figures.
+          load() {
+            sysctl hw.ncpu hw.memsize vm.loadavg vm.swapusage || true
+            limited 60 top -l 2 -s 2 -o cpu -n 12 -stats pid,command,cpu,mem | tail -24 || true
+          }
+          sim=$(xcrun simctl list devices available | grep -E 'iPhone' | grep -Eo '[0-9A-F-]{36}' | head -1)
           xcodebuild build -quiet -project Tether.xcodeproj -scheme Tether -configuration Debug \
             -destination "id=$sim" -derivedDataPath build/sim
           limited 300 xcrun simctl bootstatus "$sim" -b
+          load
           limited 400 xcrun simctl install "$sim" build/sim/Build/Products/Debug-iphonesimulator/Tether.app
+          load
           limited 400 xcrun simctl launch --terminate-running-process "$sim" au.com.sharpblue.tether | tee build/launched
           pid=$(grep -Eo '[0-9]+$' build/launched | tail -1)
           sleep 10
