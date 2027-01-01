@@ -25,6 +25,14 @@ pub fn height(row: &Row) -> f64 {
     }
 }
 
+/// For names of sessions with something new to see.
+fn bold_italic(size: f64) -> Retained<NSFont> {
+    let bold = NSFont::boldSystemFontOfSize(size);
+    let traits = NSFontDescriptorSymbolicTraits::TraitBold | NSFontDescriptorSymbolicTraits::TraitItalic;
+    let both = bold.fontDescriptor().fontDescriptorWithSymbolicTraits(traits);
+    NSFont::fontWithDescriptor_size(&both, size).unwrap_or(bold)
+}
+
 /// A borderless button showing an SF Symbol. Its action finds its row with
 /// `rowForView:`.
 fn button(
@@ -83,8 +91,7 @@ pub fn view(mtm: MainThreadMarker, row: &Row, width: f64, target: &AnyObject) ->
                 (false, true) => (name.clone(), grey.clone()),
                 (false, false) => (name.clone(), NSColor::labelColor()),
             };
-            let font =
-                if *unread { NSFont::boldSystemFontOfSize(13.0) } else { NSFont::systemFontOfSize(13.0) };
+            let font = if *unread { bold_italic(13.0) } else { NSFont::systemFontOfSize(13.0) };
             let l = label(&name, 20.0, 18.0, &font, &colour);
             l.setFrame(rect(2.0, 20.0, width - 8.0 - BUTTON, 18.0));
             label(detail, 4.0, 15.0, &small, &grey);

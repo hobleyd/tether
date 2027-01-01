@@ -486,7 +486,7 @@ fn list_create_rename_and_end_from_the_picker() {
 }
 
 #[test]
-fn unread_output_shows_in_bold_in_the_picker() {
+fn unread_output_stands_out_in_the_picker() {
     let w = World::new();
     // Whether the name, which is followed by its directory, is bold.
     let bold = |t: &Terminal, name: &str| {
@@ -496,7 +496,7 @@ fn unread_output_shows_in_bold_in_the_picker() {
         let line = Line(row as i32 - g.history_size() as i32);
         (0..80)
             .find(|&c| g[line][Column(c)].c != ' ')
-            .is_some_and(|c| g[line][Column(c)].flags.contains(Flags::BOLD))
+            .is_some_and(|c| g[line][Column(c)].flags.contains(Flags::BOLD_ITALIC))
     };
     let until = |t: &Terminal, name: &str, want: bool| {
         let start = Instant::now();

@@ -26,7 +26,7 @@ struct Row {
     title: String,
     detail: String,
     tint: Option<(u8, u8, u8)>,
-    bold: bool,
+    unread: bool,
     kind: RowKind,
 }
 
@@ -200,8 +200,7 @@ impl ListController {
             title.setText(Some(&ns(&row.title)));
             // Always set, as cells are reused.
             let size = UIFont::labelFontSize();
-            let font =
-                if row.bold { UIFont::boldSystemFontOfSize(size) } else { UIFont::systemFontOfSize(size) };
+            let font = if row.unread { bold_italic(size) } else { UIFont::systemFontOfSize(size) };
             // SAFETY: a plain property, given a font.
             unsafe { title.setFont(Some(&font)) };
             text_color(&title, &row.tint.map_or_else(UIColor::labelColor, color));
@@ -323,7 +322,7 @@ impl ListController {
             title: n.name.clone(),
             detail: format!("Tap to add, as {}", n.user),
             tint: Some((0x6c, 0xae, 0xf5)),
-            bold: false,
+            unread: false,
             kind: RowKind::Found(n),
         };
         (!all.is_empty()).then(|| Section { server: String::new(), rows: all.into_iter().map(row).collect() })
@@ -560,6 +559,15 @@ impl ListController {
     }
 }
 
+/// For names of sessions with something new to see.
+fn bold_italic(size: f64) -> Retained<UIFont> {
+    let bold = UIFont::boldSystemFontOfSize(size);
+    let traits = UIFontDescriptorSymbolicTraits::TraitBold | UIFontDescriptorSymbolicTraits::TraitItalic;
+    // SAFETY: only used on the main thread, like all of this.
+    let both = unsafe { bold.fontDescriptor() }.fontDescriptorWithSymbolicTraits(traits);
+    both.map_or(bold, |d| UIFont::fontWithDescriptor_size(&d, size))
+}
+
 fn section(h: &Host) -> Section {
     const AMBER: (u8, u8, u8) = (0xf0, 0xb4, 0x40);
     let v = h.view();
@@ -569,7 +577,7 @@ fn section(h: &Host) -> Section {
             title: title.into(),
             detail,
             tint,
-            bold: false,
+            unread: false,
             kind: RowKind::Status(v.status.clone()),
         });
     };
@@ -593,7 +601,7 @@ fn section(h: &Host) -> Section {
             title: format!("{}{}", if s.attention { "◆ " } else { "" }, clean(&s.name, 64)),
             detail: if what.is_empty() { state } else { format!("{state} · {what}") },
             tint: s.attention.then_some(AMBER),
-            bold: s.unread,
+            unread: s.unread,
             kind: RowKind::Session(s.id),
         });
     }
@@ -602,7 +610,7 @@ fn section(h: &Host) -> Section {
             title: "New session".into(),
             detail: String::new(),
             tint: Some((0x6c, 0xae, 0xf5)),
-            bold: false,
+            unread: false,
             kind: RowKind::New,
         });
     }

@@ -534,7 +534,7 @@ fn session_line(s: &SessionInfo, online: bool, name_width: usize, width: usize) 
         None if s.attached > 0 => right.green(),
         None => right.dark_gray(),
     };
-    let name = if s.unread { name.bold() } else { name.into() };
+    let name = if s.unread { name.bold().italic() } else { name.into() };
     let line = Line::from(vec![mark, name, "  ".into(), what.dark_gray(), "  ".into(), right]);
     if online { line } else { line.dim() }
 }
