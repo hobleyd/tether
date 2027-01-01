@@ -537,7 +537,9 @@ fn unread_output_stands_out_in_the_picker() {
 
     // Read once it is attached again.
     t.send("\r");
-    t.wait_text("later");
+    // The command typed above, which contains the word, may still be in the
+    // scrollback, and leaving too early would not count as reading.
+    t.wait("the session", 25, |l| l.iter().any(|l| l == "later"));
     t.send("\x1cd");
     t.wait_text("enter attach");
     until(&t, "alpha", false);
