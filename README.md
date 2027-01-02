@@ -129,7 +129,10 @@ ios/tools/ios-device.sh          # or: ios/tools/ios-device.sh "<name or UDID>"
 
 Tap `+` and enter `user@host`. The app shows the server's host key to accept, then
 offers to add the phone's own SSH key with a password (used once, not saved) or to
-copy it. Swipe a session left to rename or end it.
+copy it. To set the key up by hand first, copy it from the same prompt as the address
+and add it as a line of `~/.ssh/authorized_keys` on the server.
+
+Swipe a session left to rename or end it.
 
 The keyboard types exactly what you tap: no capitals, corrections, curly quotes or
 double-space full stops. Above it is a row of the keys iOS lacks:

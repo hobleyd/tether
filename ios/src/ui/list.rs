@@ -380,7 +380,7 @@ impl ListController {
         self.ask_for_server([String::new(), String::new(), String::new()], "");
     }
 
-    /// `why` explains what was wrong with the last try, whose text is kept.
+    /// `why` says what came of the last try, whose text is kept.
     fn ask_for_server(&self, typed: [String; 3], why: &str) {
         let hints = [
             ("user@host or user@host:port", Kind::Address),
@@ -389,7 +389,7 @@ impl ListController {
         ];
         let fields = hints.into_iter().zip(typed).map(|((hint, kind), text)| Field { hint, text, kind });
         let me = Weak::from(self);
-        prompt(self, "Add server", why, fields.collect(), "Add", move |t| {
+        let add = move |t: Vec<String>| {
             let Some(me) = me.load() else { return };
             let typed: [String; 3] = t.try_into().unwrap_or_default();
             match Server::parse(&typed[1], &typed[0], &typed[2]) {
@@ -401,7 +401,24 @@ impl ListController {
                 }
                 Err(e) => me.ask_for_server(typed, &format!("{e:#}")),
             }
-        });
+        };
+        let me = Weak::from(self);
+        // Any button closes the prompt, so show it again to carry on.
+        let copy = move |t: Vec<String>| {
+            let Some(me) = me.load() else { return };
+            copy_key();
+            me.ask_for_server(
+                t.try_into().unwrap_or_default(),
+                "Key copied. Add it as a line of ~/.ssh/authorized_keys on the server.",
+            );
+        };
+        prompt_or(
+            self,
+            "Add server",
+            why,
+            fields.collect(),
+            vec![("Add", Box::new(add)), ("Copy this iPhone's SSH key", Box::new(copy))],
+        );
     }
 
     fn remove_server(&self, name: &str) {
@@ -472,18 +489,14 @@ impl ListController {
                 },
             );
         };
-        let line = ssh::public_line(&app().key).unwrap_or_default();
-        let shown = line.clone();
-        let copy = move || {
-            super::term::copy(&line);
-        };
+        let shown = key_line();
         choose(
             self,
             "Set up SSH key",
             &format!("{name} must list this iPhone's key in ~/.ssh/authorized_keys:\n\n{shown}"),
             vec![
                 ("Add it with a password", UIAlertActionStyle::Default, Box::new(by_password)),
-                ("Copy the key", UIAlertActionStyle::Default, Box::new(copy)),
+                ("Copy the key", UIAlertActionStyle::Default, Box::new(copy_key)),
             ],
         );
     }
@@ -557,6 +570,15 @@ impl ListController {
             });
         });
     }
+}
+
+/// This iPhone's line for `authorized_keys`.
+fn key_line() -> String {
+    ssh::public_line(&app().key).unwrap_or_default()
+}
+
+fn copy_key() {
+    super::term::copy(&key_line());
 }
 
 /// For names of sessions with something new to see.

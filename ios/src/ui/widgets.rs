@@ -180,6 +180,19 @@ pub fn prompt(
     label: &str,
     then: impl Fn(Vec<String>) + 'static,
 ) {
+    prompt_or(on, title, message, fields, vec![(label, Box::new(then))]);
+}
+
+pub type Submit<'a> = (&'a str, Box<dyn Fn(Vec<String>)>);
+
+/// Ask for some text, with several things to do with it. The first is the main one.
+pub fn prompt_or(
+    on: &UIViewController,
+    title: &str,
+    message: &str,
+    fields: Vec<Field>,
+    answers: Vec<Submit>,
+) {
     let mtm = MainThreadMarker::from(on);
     let a = alert(mtm, title, message);
     let inputs: Rc<RefCell<Vec<Retained<UITextField>>>> = Rc::default();
@@ -201,13 +214,18 @@ pub fn prompt(
         });
         a.addTextFieldWithConfigurationHandler(Some(&block));
     }
-    let done = button(mtm, label, UIAlertActionStyle::Default, move || {
-        // Taking them also ends the cycle of alert, action and fields.
-        let fields = inputs.take();
-        then(fields.iter().map(|f| f.text().map(|t| t.to_string()).unwrap_or_default()).collect());
-    });
     a.addAction(&button(mtm, "Cancel", UIAlertActionStyle::Cancel, || {}));
-    a.addAction(&done);
-    a.setPreferredAction(Some(&done));
+    for (i, (label, then)) in answers.into_iter().enumerate() {
+        let inputs = inputs.clone();
+        let b = button(mtm, label, UIAlertActionStyle::Default, move || {
+            // Taking them also ends the cycle of alert, action and fields.
+            let fields = inputs.take();
+            then(fields.iter().map(|f| f.text().map(|t| t.to_string()).unwrap_or_default()).collect());
+        });
+        a.addAction(&b);
+        if i == 0 {
+            a.setPreferredAction(Some(&b));
+        }
+    }
     present(on, &a);
 }
