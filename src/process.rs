@@ -66,9 +66,10 @@ mod tests {
         let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap();
         let mut c = std::process::Command::new("sleep").arg("30").current_dir(&dir).spawn().unwrap();
         let pid = c.id() as i32;
-        // Linux fills these in slightly after the program has started.
+        // Linux fills these in slightly after the program has started, and until
+        // then they can come and go.
         for _ in 0..100 {
-            if argv(pid).is_some() {
+            if argv(pid).is_some_and(|a| a == ["sleep", "30"]) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
